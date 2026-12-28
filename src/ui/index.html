@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'">
+<title>Coast</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="island" class="dot">
+  <!-- Collapsed / live view: one line -->
+  <div id="pill">
+    <span class="spark" id="spark" aria-hidden="true">
+      <img id="sparkImg" src="spark.svg" alt="">
+    </span>
+    <span id="pillText"></span>
+    <span id="pillCost"></span>
+    <span id="muteDot" title="Microphone muted"></span>
+  </div>
+
+  <!-- Expanded view -->
+  <div id="full">
+    <div class="head">
+      <div class="title">
+        <span id="stateLabel">Listening</span>
+        <span id="stateSub">Just say what you need</span>
+      </div>
+      <div class="controls">
+        <button id="micBtn" class="round" title="Mute / unmute (Ctrl+Alt+V)">
+          <svg class="i-mic" viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+          <svg class="i-mic-off" viewBox="0 0 24 24"><path d="M19 12h-2c0 .74-.16 1.44-.45 2.07l1.47 1.47A6.97 6.97 0 0 0 19 12Zm-4 .17V6a3 3 0 0 0-5.94-.6L15 11.34v.83ZM4.27 3 3 4.27l6 6V12a3 3 0 0 0 4.5 2.6l1.66 1.66A5 5 0 0 1 7 12H5a7 7 0 0 0 6 6.92V21h2v-2.08a6.9 6.9 0 0 0 3.6-1.5L19.73 21 21 19.73 4.27 3Z"/></svg>
+        </button>
+        <button id="stopBtn" class="round danger hidden" title="Stop (Ctrl+Alt+X)">
+          <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        </button>
+        <button id="gearBtn" class="round" title="Settings">
+          <svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.1-1.6ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="task" class="hidden">
+      <div id="taskText"></div>
+      <ol id="steps"></ol>
+      <div id="answer" class="hidden"></div>
+    </div>
+
+    <div id="ask" class="hidden">
+      <div id="askQ"></div>
+      <div id="askVoice"><span class="wave"><i></i><i></i><i></i><i></i></span> Just say your answer</div>
+      <div class="row">
+        <button id="yes" class="primary">Yes</button>
+        <button id="no">No</button>
+        <input id="askText" type="text" placeholder="…or type an answer" class="hidden">
+      </div>
+    </div>
+
+    <div id="train" class="hidden">
+      <div id="trainHead" class="muted">Train to my voice<span id="trainProg"></span></div>
+      <div id="trainIntro" class="hidden">Read 10 short sentences out loud (about a minute). Everything stays on this computer: it learns how loud you talk and the words it tends to mishear for you.</div>
+      <div id="trainSay"></div>
+      <div id="trainHeard" class="muted"></div>
+      <div class="row">
+        <button id="trainGo" class="primary hidden">Start</button>
+        <button id="trainSkip">Skip this one</button>
+        <span class="spacer"></span>
+        <button id="trainCancel">Not now</button>
+      </div>
+    </div>
+
+    <div id="pinRow" class="hidden">
+      <div class="muted">🔒 Coast on USB: enter your PIN to unlock your keys</div>
+      <div class="row"><input id="pinInput" type="password" placeholder="PIN"><button id="pinGo" class="primary">Unlock</button></div>
+    </div>
+
+    <div id="typeRow">
+      <input id="input" type="text" placeholder="Type a task…" autocomplete="off" spellcheck="true">
+      <button id="go" class="primary">Go</button>
+    </div>
+    <button id="typeInstead" class="link">Type instead</button>
+
+    <div id="settings" class="hidden">
+      <section class="group">
+        <h3>Keys</h3>
+        <label>Vercel AI Gateway key
+          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="vck_…  (leave empty to keep the saved one)">
+          <span class="hint">One key for Claude and Gemini. Also keeps this copy updated. Vercel → AI Gateway → API Keys.</span>
+        </label>
+        <div id="keyState" class="muted"></div>
+        <label>Sqwish key
+          <input id="sqwishKey" type="password" autocomplete="off" spellcheck="false" placeholder="onehot_sk_…  (leave empty to keep the saved one)">
+          <span class="hint">The fast router: sorts what you say in about 0.1 s, so easy things skip Claude.</span>
+        </label>
+        <div id="keysBox">
+          <div class="row">
+            <input id="revealPin" type="password" placeholder="Your PIN" class="hidden">
+            <button id="revealBtn">Show my keys</button>
+          </div>
+          <div id="keysOut" class="hidden"></div>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Speed and cost</h3>
+        <div id="spendLine" class="muted"></div>
+        <label>Speed <select id="model"></select></label>
+        <label>Effort
+          <select id="effort">
+            <option value="low">Low: fastest, cheapest</option>
+            <option value="medium">Medium: recommended</option>
+            <option value="high">High: more careful</option>
+            <option value="xhigh">Extra high: hardest tasks</option>
+          </select>
+        </label>
+        <label class="check"><input id="geminiFirst" type="checkbox"> Gemini does tasks first, Claude takes over when it's stuck (cheapest)</label>
+        <label class="check"><input id="geminiClicks" type="checkbox"> Gemini for quick clicks (about 0.8 s instead of a Claude step)</label>
+        <label class="check"><input id="useRouter" type="checkbox"> Use the fast router (works with just the Vercel key)</label>
+        <label class="check"><input id="earlyStart" type="checkbox"> Start before I finish talking (the rest of the sentence is added to the task)</label>
+      </section>
+
+      <section class="group">
+        <h3>Microphone and hearing</h3>
+        <label>Microphone <select id="micDevice"><option value="">Windows default</option></select></label>
+        <label>Hearing
+          <select id="stt">
+            <option value="cloud">Cloud (Microsoft, best: about $3 a month)</option>
+            <option value="local">On this PC: free, private</option>
+          </select>
+        </label>
+        <label>Mic sensitivity <input id="sens" type="range" min="0.5" max="3" step="0.25"></label>
+        <div class="meter"><div id="meterFill"></div></div>
+        <div class="muted meter-hint">Talk normally: the bar should jump past the middle.</div>
+        <div class="row">
+          <button id="prompterBtn" class="primary">Record my voice (teleprompter)</button>
+          <span class="muted">Read sentences out loud so we can train a model on your voice. Any amount helps; 30+ minutes is best.</span>
+        </div>
+        <div class="row">
+          <button id="trainBtn">Train to my voice (1 minute)</button>
+          <button id="tourBtn">Show the welcome tour again</button>
+          <span id="trainState" class="muted"></span>
+        </div>
+        <label class="check"><input id="personalVoice" type="checkbox"> Use my personal voice model (experimental: understood much less than standard Parakeet in testing)</label>
+        <label class="check"><input id="allowTyping" type="checkbox"> Let me type tasks (off = voice only, no text box)</label>
+        <label class="check"><input id="duckMusic" type="checkbox"> Turn music down while I talk</label>
+        <label class="check"><input id="liveWords" type="checkbox"> Show live words while I talk (needs a restart; downloads 480 MB, uses ~1 GB of memory)</label>
+        <label class="check"><input id="showHeard" type="checkbox"> Show everything I hear (for testing)</label>
+        <label class="check hidden"><input id="haikuCheck" type="checkbox"> Double-check what I hear with Claude Haiku</label>
+      </section>
+
+      <section class="group">
+        <h3>Screen and replies</h3>
+        <label class="check"><input id="liveView" type="checkbox"> Live view: Claude always sees your screen (last 15 s, memory only, never saved)</label>
+        <label class="check"><input id="speak" type="checkbox"> Read answers aloud</label>
+      </section>
+
+      <section class="group usb-group">
+        <h3>USB stick</h3>
+        <div id="usbBox" class="hidden">
+          <label>USB PIN (protects your keys if you lose the stick; empty = no PIN)
+            <input id="newPin" type="password" placeholder="(leave empty to keep it as it is)">
+          </label>
+          <div class="row"><button id="installHere">Install on this PC</button></div>
+        </div>
+        <div id="toUsbBox" class="hidden">
+          <label>Copy Coast to a USB stick (with your keys, protected by a PIN)
+            <input id="usbPin" type="password" inputmode="numeric" placeholder="Choose a PIN for the stick (4+ digits)">
+          </label>
+          <label class="check"><input id="usbModels" type="checkbox" checked> Include the voice models (1.7 GB, works right away on any PC)</label>
+          <div class="row"><button id="copyToUsb">Copy to USB stick…</button><span id="usbState" class="muted"></span></div>
+        </div>
+        <div id="fromUsbBox" class="hidden">
+          <label>Import keys from a USB stick
+            <input id="importPin" type="password" inputmode="numeric" placeholder="The stick's PIN">
+          </label>
+          <div class="row"><button id="importUsb">Import keys from stick…</button><span id="importState" class="muted"></span></div>
+        </div>
+      </section>
+
+      <div class="row settings-actions">
+        <button id="saveSettings" class="primary">Save</button>
+        <button id="closeSettings">Close</button>
+        <span class="spacer"></span>
+        <button id="newChat">New chat</button>
+        <button id="quit" class="danger">Quit</button>
+      </div>
+    </div>
+
+    <div id="heard" class="hidden"></div>
+
+    <div class="foot">
+      <span id="footLeft">Ctrl+Alt+Space</span>
+      <span id="cost"></span>
+    </div>
+  </div>
+</div>
+<div id="answerCard" class="hidden">
+  <button id="cardClose" class="round" title="Close">✕</button>
+  <div id="cardTitle"></div>
+  <div id="cardText"></div>
+</div>
+<script src="ui.js"></script>
+</body>
+</html>

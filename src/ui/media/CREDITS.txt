@@ -1,0 +1,15 @@
+Coast welcome film (media/intro.mp4) and sounds - sources and licenses
+
+Footage (edited: trimmed, cross-faded, color-graded): Pexels (pexels.com), Pexels License (free for commercial use, no attribution required):
+  - "Amalfi" by Luca Musella  https://www.pexels.com/video/amalfi-19075922/
+  - "Amalfi dal mare"         https://www.pexels.com/video/amalfi-dal-mare-19075925/
+
+Music: "Rainbows" Kevin MacLeod (incompetech.com)
+  Licensed under Creative Commons: By Attribution 4.0 License - http://creativecommons.org/licenses/by/4.0/
+  (excerpt 0 s - 26 s, loudness-normalized)
+
+Waves (intro.mp4 and waves.m4a): "Oceanwavescrushing.ogg" by Luftrum, via Wikimedia Commons
+  Licensed under Creative Commons Attribution 3.0 - https://creativecommons.org/licenses/by/3.0/
+  (excerpts, faded, loudness-normalized)
+
+The media files are part of Coast and may not be extracted and redistributed on their own.

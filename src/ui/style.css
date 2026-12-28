@@ -1,0 +1,281 @@
+:root {
+  --island: #0a0a0b;
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #f5f2ee;
+  --muted: #9a948c;
+  --dim: #6f6a64;
+  --accent: #6CC5B8; /* Coast teal (logo) */
+  --accent-2: #8FD6CB;
+  --green: #6CC5B8; /* was green: everything is Coast teal now */
+  --danger: #ff5a52;
+  --field: rgba(255, 255, 255, 0.07);
+  --spring: cubic-bezier(0.32, 1.28, 0.5, 1);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%;
+  background: transparent; overflow: hidden;
+}
+body {
+  font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: var(--text);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding-top: 8px;
+  user-select: none;
+}
+
+/* ---------- the island ---------- */
+#island {
+  position: relative;
+  background: var(--island);
+  color: var(--text);
+  overflow: hidden;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition:
+    width 0.55s var(--spring),
+    height 0.55s var(--spring),
+    border-radius 0.45s var(--ease),
+    box-shadow 0.4s var(--ease),
+    opacity 0.5s var(--ease),
+    transform 0.6s var(--spring);
+  width: 56px; height: 56px; border-radius: 28px; /* every size here is a multiple of 4 so it lands on whole pixels at 100/125/150/175/200% Windows scaling */
+}
+/* Idle dot: the logo is the island's OWN background, centred by the same box that draws the circle,
+   so Windows display scaling can never round the two differently (a separate <img> drifted ~1px). */
+#island.dot { background: var(--island) url(spark.svg) center / 32px 32px no-repeat; cursor: pointer; }
+#island.dot.muted { background-image: url(spark-muted.svg); }
+#island.dot .spark { visibility: hidden; }
+#island.live { cursor: pointer; }
+#island.tour-hidden { opacity: 0; transform: scale(0.4); pointer-events: none; }
+#island.live { width: 392px; height: 56px; border-radius: 28px; }
+#island.full { width: 536px; border-radius: 30px; /* height set from JS */ }
+#island.hearing { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45), 0 0 0 2px rgba(108, 197, 184, 0.55), 0 0 22px rgba(108, 197, 184, 0.35); }
+
+/* ---------- one-line pill ---------- */
+#pill {
+  position: absolute; inset: 0 0 auto 0; height: 56px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 12px; /* 12 + 32/2 = 28 = exact centre of the 56px dot */
+  transition: opacity 0.25s var(--ease);
+}
+#island.full #pill { opacity: 0; pointer-events: none; }
+.spark {
+  flex: none; width: 32px; height: 32px;
+  color: var(--accent);
+  display: block;
+  transition: transform 0.5s var(--ease);
+}
+.spark img { width: 32px; height: 32px; display: block; } /* same size as its box, so it can't drift off-centre */
+#island.busy .spark img { animation: bob 0.9s steps(12) infinite; } /* the mascot bounces while working */
+/* no idle animation: an always-animating transparent window makes Windows laggy */
+#island.muted:not(.busy) .spark { filter: grayscale(1) brightness(0.75); } /* muted = grey logo, no red dot */
+#island.muted:not(.busy) .spark img { animation: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes bob { 0%, 100% { transform: translateY(1px) scale(1.04, 0.96); } 50% { transform: translateY(-3px) scale(0.97, 1.03); } }
+@keyframes breathe { 0%, 100% { transform: scale(0.9); } 50% { transform: scale(1.05); } }
+
+#pillText {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 13.5px; font-weight: 500;
+  opacity: 0; transform: translateY(4px);
+  transition: opacity 0.3s 0.1s var(--ease), transform 0.3s 0.1s var(--ease);
+}
+#pillCost { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.3s 0.15s; }
+#island.live #pillText, #island.live #pillCost { opacity: 1; transform: none; }
+#pillText.ok::before { content: "✓  "; color: var(--green); }
+#muteDot {
+  position: absolute; left: 30px; top: 8px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--danger); box-shadow: 0 0 0 2px var(--island);
+  opacity: 0; transition: opacity 0.2s;
+}
+#muteDot { display: none; }
+#island.live #muteDot, #island.full #muteDot { opacity: 0; }
+
+/* ---------- expanded ---------- */
+#full {
+  width: 536px; /* fixed, so its height can be measured while the island animates */
+  max-height: calc(100vh - 20px); overflow-y: auto; overscroll-behavior: contain;
+  padding: 16px 18px 12px;
+  opacity: 0; transform: scale(0.96); transform-origin: top center;
+  transition: opacity 0.2s var(--ease), transform 0.35s var(--ease);
+  pointer-events: none;
+}
+#island.full #full { opacity: 1; transform: none; transition-delay: 0.08s; pointer-events: auto; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.title { display: grid; line-height: 1.25; }
+#stateLabel { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+#stateLabel::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+  box-shadow: 0 0 10px rgba(108, 197, 184, 0.7);
+}
+#island.muted #stateLabel::before { background: #8a8a8a; box-shadow: none; }
+#island.busy #stateLabel::before { background: var(--accent); box-shadow: 0 0 10px rgba(108, 197, 184, 0.8); }
+@keyframes blink { 50% { opacity: 0.35; } }
+#stateSub { color: var(--muted); font-size: 12.5px; }
+.controls { display: flex; gap: 6px; }
+
+button {
+  font: inherit; color: var(--text);
+  background: var(--field); border: 0; border-radius: 12px;
+  height: 34px; padding: 0 14px; cursor: pointer;
+  transition: background 0.15s;
+}
+button:hover { background: rgba(255, 255, 255, 0.13); }
+button.primary { background: var(--accent); color: #052a25; font-weight: 600; }
+button.primary:hover { background: var(--accent-2); }
+button.round { width: 34px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+button.round svg { width: 17px; height: 17px; fill: currentColor; }
+button.danger { background: rgba(255, 90, 82, 0.18); color: #ff8a84; }
+#micBtn .i-mic-off { display: none; }
+#island.muted #micBtn { background: rgba(255, 90, 82, 0.18); color: #ff8a84; }
+#island.muted #micBtn .i-mic { display: none; }
+#island.muted #micBtn .i-mic-off { display: block; }
+#island:not(.muted) #micBtn { color: var(--green); }
+button.link { background: none; color: var(--muted); height: auto; padding: 6px 0 0; font-size: 12.5px; }
+button.link:hover { color: var(--text); background: none; }
+.hidden { display: none !important; }
+
+/* task + steps */
+#task { margin-top: 14px; }
+#taskText { font-size: 15px; font-weight: 600; color: var(--text); }
+#taskText::before { content: "“"; color: var(--accent); }
+#taskText::after { content: "”"; color: var(--accent); }
+#steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; max-height: 190px; overflow: hidden; }
+#steps li {
+  display: flex; align-items: center; gap: 10px;
+  color: var(--muted); font-size: 13px; padding: 3px 0;
+  animation: stepIn 0.35s var(--ease);
+}
+#steps li .ic { width: 20px; height: 20px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); display: grid; place-items: center; font-size: 11px; flex: none; }
+#steps li:last-child { color: var(--text); }
+#steps li:last-child .ic { background: rgba(108, 197, 184, 0.2); }
+#island:not(.busy) #steps li:last-child { color: var(--muted); }
+#island:not(.busy) #steps li:last-child .ic { background: rgba(255, 255, 255, 0.06); }
+@keyframes stepIn { from { opacity: 0; transform: translateY(-4px); } }
+#answer { margin-top: 10px; padding: 10px 12px; border-radius: 14px; background: rgba(108, 197, 184, 0.08); color: var(--text); font-size: 13.5px; }
+#answer::before { content: "✓ "; color: var(--green); font-weight: 700; }
+#answer.err { background: rgba(255, 90, 82, 0.1); }
+#answer.err::before { content: "! "; color: var(--danger); }
+
+/* ask */
+#ask { margin-top: 14px; padding: 14px; border-radius: 18px; background: rgba(108, 197, 184, 0.12); border: 1px solid rgba(108, 197, 184, 0.25); }
+#askQ { font-weight: 600; font-size: 15px; margin-bottom: 8px; }
+#askVoice { display: flex; align-items: center; gap: 8px; color: var(--accent-2); font-size: 13px; margin-bottom: 10px; }
+.wave { display: inline-flex; gap: 2px; align-items: center; height: 14px; }
+.wave i { width: 3px; border-radius: 2px; background: var(--accent-2); animation: wave 1s steps(8) infinite; }
+.wave i:nth-child(1) { height: 6px; } .wave i:nth-child(2) { height: 12px; animation-delay: 0.15s; }
+.wave i:nth-child(3) { height: 9px; animation-delay: 0.3s; } .wave i:nth-child(4) { height: 5px; animation-delay: 0.45s; }
+@keyframes wave { 50% { transform: scaleY(0.4); } }
+.row { display: flex; gap: 8px; align-items: center; }
+.row input { flex: 1; min-width: 0; }
+.spacer { flex: 1; }
+
+/* inputs */
+input[type="text"], input[type="password"], select {
+  font: inherit; color: var(--text);
+  background: var(--field); border: 1px solid transparent; border-radius: 12px;
+  height: 36px; padding: 0 12px; outline: none; user-select: text;
+}
+input:focus, select:focus { border-color: rgba(108, 197, 184, 0.6); }
+select option { background: #1c1c1e; }
+#typeRow { display: flex; gap: 8px; margin-top: 14px; }
+#typeRow input { flex: 1; }
+
+#settings { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+/* Save / Close always visible at the bottom, even when the settings are long */
+#settings > .row:last-child { position: sticky; bottom: -12px; background: var(--island); padding: 10px 0 12px; margin-bottom: -12px; }
+#full::-webkit-scrollbar { width: 8px; }
+#full::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.15); border-radius: 4px; }
+#settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+#settings label.check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text); }
+.muted { color: var(--muted); font-size: 12px; }
+#keysOut { display: grid; gap: 6px; margin-top: 8px; }
+#keysOut .k { display: grid; grid-template-columns: 90px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+#keysOut code { background: var(--field); border-radius: 8px; padding: 6px 8px; overflow-wrap: anywhere; user-select: text; font-size: 11.5px; }
+#keysOut button { height: 28px; padding: 0 10px; font-size: 12px; }
+input[type="range"] { accent-color: var(--accent); width: 100%; }
+.meter { height: 8px; border-radius: 4px; background: var(--field); overflow: hidden; }
+#meterFill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--green), var(--accent)); transition: width 0.08s linear; }
+
+#heard { margin-top: 12px; display: grid; gap: 3px; max-height: 110px; overflow: hidden; }
+#heard div { font-size: 12px; color: var(--dim); font-style: italic; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#heard div.yes { color: var(--accent-2); font-style: normal; }
+
+/* answer card: longer answers float under the island for a while */
+#answerCard {
+  position: relative; width: 440px; max-height: 300px; overflow: auto;
+  background: #0e0e0f; color: var(--text);
+  border-radius: 22px; padding: 16px 18px 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  animation: cardIn 0.45s var(--spring);
+  user-select: text;
+}
+#answerCard.hidden { display: none; }
+#cardTitle { color: var(--accent-2); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; padding-right: 30px; }
+#cardText { font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+#cardClose { position: absolute; top: 10px; right: 10px; width: 26px; height: 26px; font-size: 12px; }
+@keyframes cardIn { from { opacity: 0; transform: translateY(-8px) scale(0.97); } }
+
+.foot { display: flex; justify-content: space-between; margin-top: 12px; color: var(--dim); font-size: 11.5px; }
+
+#train { margin-top: 14px; padding: 14px; border-radius: 18px; background: rgba(120, 200, 140, 0.10); border: 1px solid rgba(120, 200, 140, 0.25); display: grid; gap: 10px; }
+#trainSay { font-size: 19px; font-weight: 600; line-height: 1.35; }
+#trainHeard.ok { color: var(--green); }
+#trainHeard.bad { color: #ffb36b; }
+
+/* Settings window (normal app window, not the island) */
+/* ---------- Settings in its own window: a normal, roomy form ---------- */
+body.settings-window { background: #121213; overflow-y: auto; overflow-x: hidden; user-select: auto; color-scheme: dark; height: 100vh; }
+html:has(body.settings-window) { color-scheme: dark; background: #121213; }
+/* a slim dark scrollbar (it was the white Windows one); drag it or use the wheel/trackpad */
+body.settings-window::-webkit-scrollbar { width: 12px; }
+body.settings-window::-webkit-scrollbar-track { background: #121213; }
+body.settings-window::-webkit-scrollbar-thumb { background: rgba(108, 197, 184, 0.28); border-radius: 6px; border: 3px solid #121213; }
+body.settings-window::-webkit-scrollbar-thumb:hover { background: rgba(108, 197, 184, 0.5); }
+body.settings-window select, body.settings-window option { background: #1c1d1f; color: var(--text); }
+body.settings-window #island { position: static; width: auto; height: auto !important; margin: 0; border-radius: 0; box-shadow: none; transform: none; padding: 0; background: transparent; }
+body.settings-window #pill, body.settings-window .head, body.settings-window #task, body.settings-window #ask,
+body.settings-window #typeRow, body.settings-window #typeInstead, body.settings-window #heard, body.settings-window .foot,
+body.settings-window #train, body.settings-window #pinRow, body.settings-window #answerCard, body.settings-window .meter,
+body.settings-window .meter-hint { display: none !important; }
+body.settings-window #full { display: block !important; opacity: 1 !important; transform: none !important; max-height: none !important; overflow: visible !important; }
+body.settings-window #settings {
+  display: block !important; max-width: 620px; margin: 0 auto; padding: 28px 28px 0; border-top: none;
+}
+body.settings-window #settings::before { content: "Settings"; display: block; font-size: 24px; font-weight: 650; color: var(--text); margin-bottom: 18px; }
+body.settings-window .group {
+  display: grid; gap: 14px; padding: 18px 20px 20px; margin-bottom: 16px;
+  background: #1a1a1c; border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 16px;
+}
+body.settings-window .group h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-2); }
+body.settings-window .usb-group:not(:has(> div:not(.hidden))) { display: none; }
+body.settings-window #settings label { display: grid; gap: 6px; font-size: 13.5px; font-weight: 500; color: var(--text); }
+body.settings-window #settings label.check { display: flex; align-items: flex-start; gap: 10px; font-weight: 400; line-height: 1.4; cursor: pointer; }
+body.settings-window #settings label.check input { width: 17px; height: 17px; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
+body.settings-window #settings label.hidden { display: none; }
+body.settings-window .hint { font-size: 12px; font-weight: 400; color: var(--muted); line-height: 1.4; }
+body.settings-window input[type="text"], body.settings-window input[type="password"], body.settings-window select {
+  width: 100%; box-sizing: border-box; height: 40px; padding: 0 12px; font-size: 14px;
+  background: #0f0f10; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; user-select: text; -webkit-user-select: text;
+}
+body.settings-window input:focus, body.settings-window select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(108, 197, 184, 0.18); }
+body.settings-window .row { gap: 10px; flex-wrap: wrap; }
+body.settings-window .row input { flex: 1 1 200px; }
+body.settings-window button { height: 38px; padding: 0 16px; border-radius: 10px; font-size: 13.5px; }
+body.settings-window .muted { font-size: 12.5px; line-height: 1.4; }
+body.settings-window #keyState:empty, body.settings-window #spendLine:empty, body.settings-window #trainState:empty { display: none; }
+body.settings-window #settings > .settings-actions {
+  position: sticky; bottom: 0; z-index: 2; margin: 0 -28px; padding: 14px 28px 18px;
+  background: linear-gradient(to top, #121213 75%, rgba(18, 18, 19, 0));
+}
+body.settings-window .settings-actions button.primary { min-width: 110px; }
+body.settings-window .group > div[id]:not(.hidden):not(.row):not(.muted):not(.meter) { display: grid; gap: 12px; }
+body.settings-window .group > div[id]:not(.hidden) ~ div[id]:not(.hidden) { padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+/* Settings window scrolls like a normal page (the island's fixed, clipped box made it unscrollable) */
+html:has(body.settings-window) { height: auto; overflow-y: auto; background: #121213; }
+body.settings-window { display: block; height: 100vh; overflow-y: auto; overflow-x: hidden; padding-top: 0; } /* the window scrolls (it used to grow and cut off the bottom) */
+html:has(body.settings-window) { overflow: hidden; height: 100%; }
+body.settings-window #island { overflow: visible !important; flex: none; max-height: none !important; }

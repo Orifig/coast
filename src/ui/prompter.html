@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Coast · Record my voice</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<style>
+  :root { --bg: #121213; --card: #1a1a1c; --text: #f5f2ee; --muted: #9a948c; --accent: #6CC5B8; --green: #6CC5B8; --red: #ff6b63; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 24px 32px; gap: 18px; }
+  header { display: flex; align-items: baseline; gap: 14px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; }
+  #stats { color: var(--muted); font-size: 13px; }
+  #bar { height: 6px; background: #26262a; border-radius: 3px; overflow: hidden; }
+  #barFill { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  #stage { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 22px; min-height: 0; }
+  #prev { color: #5d5a55; font-size: 20px; }
+  #now { font-size: 38px; line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; }
+  #next { color: var(--muted); font-size: 20px; }
+  #live { min-height: 22px; color: var(--muted); font-style: italic; font-size: 14px; }
+  #meter { height: 10px; background: #26262a; border-radius: 5px; overflow: hidden; }
+  #meterFill { height: 100%; width: 0; background: linear-gradient(90deg, var(--green), var(--accent)); transition: width .08s linear; }
+  #warn { color: var(--red); font-size: 14px; min-height: 20px; }
+  footer { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; color: var(--text); background: #2a2a2e; border: 0; border-radius: 10px; height: 42px; padding: 0 18px; cursor: pointer; }
+  button:hover { background: #34343a; }
+  button.primary { background: var(--accent); color: #1a110d; font-weight: 650; min-width: 190px; }
+  .spacer { flex: 1; }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  #intro { background: var(--card); border: 1px solid rgba(255,255,255,.06); border-radius: 16px; padding: 18px 20px; display: grid; gap: 8px; }
+  #intro.hidden, .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <header><h1>Record my voice</h1><span id="stats"></span></header>
+  <div id="bar"><div id="barFill"></div></div>
+  <div id="intro">
+    <div><b>Read each sentence out loud, at your normal speed and volume, like you'd talk to Claude.</b></div>
+    <div class="hint">Press <b>Space</b> (or the teal button) when you finished a sentence. <b>R</b> = record that one again, <b>S</b> = skip it.
+      Stop any time and continue later. Your recordings stay on this PC and in your Google Drive folder "Claude Agent/voice-recordings", only to train your own voice model.
+      While this window is open, Coast doesn't act on what it hears.</div>
+  </div>
+  <div id="stage">
+    <div id="prev"></div>
+    <div id="now">Loading…</div>
+    <div id="next"></div>
+    <div id="live"></div>
+  </div>
+  <div id="meter"><div id="meterFill"></div></div>
+  <div id="warn"></div>
+  <footer>
+    <button id="keep" class="primary">Next (Space)</button>
+    <button id="redo">Again (R)</button>
+    <button id="skip">Skip (S)</button>
+    <span class="spacer"></span>
+    <span class="hint" id="saved"></span>
+    <button id="done">Done for now</button>
+  </footer>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let list = [], i = 0, words = 0, recorded = 0, lastAudio = Date.now(), busy = false;
+  function show() {
+    $("prev").textContent = list[i - 1] || "";
+    $("now").textContent = list[i] || "All done — thank you! 🎉";
+    $("next").textContent = list[i + 1] || "";
+    $("live").textContent = "";
+    $("barFill").style.width = `${(100 * i / list.length).toFixed(1)}%`;
+    $("stats").textContent = `${i} / ${list.length} sentences · ${words.toLocaleString()} words recorded · about ${Math.round(words / 150)} min`;
+  }
+  async function act(kind) {
+    if (busy || i >= list.length) return;
+    busy = true;
+    try {
+      if (kind === "redo") { await window.agent.prompterRedo(); $("live").textContent = "Again — read it once more."; return; }
+      const r = await window.agent.prompterMark({ index: i, text: list[i], keep: kind === "keep" });
+      if (r?.error) { $("warn").textContent = r.error; return; }
+      if (kind === "keep" && r?.saved) { words += list[i].split(/\s+/).length; recorded++; }
+      $("warn").textContent = r?.warn || "";
+      i++; show();
+    } finally { busy = false; }
+  }
+  $("keep").onclick = () => act("keep");
+  $("redo").onclick = () => act("redo");
+  $("skip").onclick = () => act("skip");
+  $("done").onclick = async () => { await window.agent.prompterEnd(); window.close(); };
+  addEventListener("keydown", (e) => {
+    if (e.repeat) return;
+    if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); act("keep"); }
+    else if (e.key === "r" || e.key === "R") act("redo");
+    else if (e.key === "s" || e.key === "S") act("skip");
+  });
+  window.agent.onPrompter((ev) => {
+    if (ev.type === "level") { lastAudio = Date.now(); $("meterFill").style.width = `${Math.min(100, ev.level * 400).toFixed(0)}%`; }
+    if (ev.type === "partial") $("live").textContent = ev.text ? `heard: ${ev.text}` : "";
+  });
+  setInterval(() => { if (Date.now() - lastAudio > 2500) $("warn").textContent = "The microphone is off: unmute Coast (Ctrl+Alt+V) to record."; else if ($("warn").textContent.startsWith("The microphone")) $("warn").textContent = ""; }, 1000);
+  (async () => {
+    const s = await window.agent.prompterBegin();
+    list = s.sentences; i = s.startIndex; words = s.words; recorded = s.count;
+    $("saved").textContent = s.folder ? `Saving to ${s.folder}` : "";
+    show();
+  })();
+</script>
+</body>
+</html>

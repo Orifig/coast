@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'">
+<title>Welcome to Coast</title>
+<link rel="stylesheet" href="onboarding.css">
+</head>
+<body class="intro">
+<!-- Act 1: real footage of the Amalfi Coast; the light is born from the sun on the water -->
+<div id="stage">
+  <video id="film" src="media/intro.mp4" preload="auto" playsinline></video>
+</div>
+<canvas id="motes"></canvas>
+<div id="veil"></div>
+<div id="title"><span>Coast</span></div>
+<div id="above"><div id="orb"><img src="spark.svg" alt=""></div></div>
+<div id="ring"></div>
+<button id="skipIntro" class="quiet">Skip intro · Esc</button>
+
+<!-- Act 2: the dot opens into a guide, right under the real Coast mark -->
+<div id="panel" class="closed">
+  <div class="pin"></div>
+  <div class="bar">
+    <div class="dots" id="dots"><i></i><i></i><i></i><i></i><i></i></div>
+    <button id="sound" class="icon-btn" title="Sound on/off">♪</button>
+    <button id="close" class="icon-btn" title="Close the tour">✕</button>
+  </div>
+  <div class="steps" id="steps">
+    <section class="step" data-step="0">
+      <h1>Meet <em>Coast</em>.</h1>
+      <p>Your computer, by voice. Ask for something out loud — open an app, find a hotel, fill in a page — and it gets done.</p>
+      <div class="actions"><button class="primary" data-next>Get started</button></div>
+    </section>
+
+    <section class="step" data-step="1">
+      <h2>Your <em>key</em></h2>
+      <p>Paste the key you received. It starts with <b>vck_</b> and stays encrypted on this computer.</p>
+      <div id="keyHave" class="ok hidden">✓ Your key is set up. <button class="link" id="keyChange">Use a different one</button></div>
+      <div id="keyForm" class="row">
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="vck_…">
+        <button class="primary" id="keyCheck">Verify</button>
+      </div>
+      <div id="keyMsg" class="msg"></div>
+      <div class="actions"><button class="ghost" data-back>Back</button><button class="primary" id="keyNext" disabled>Continue</button></div>
+    </section>
+
+    <section class="step" data-step="2">
+      <h2>Say <em>“Hey Coast”</em></h2>
+      <p>Speak naturally, the way you would to someone in the room.</p>
+      <div class="listen"><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span id="micState">Listening…</span></div>
+      <div id="micHeard" class="bubble hidden"></div>
+      <div id="micHelp" class="msg hidden">Nothing yet? Make sure the right microphone is selected in <button class="link" id="openSettings">Settings</button>, then try again.</div>
+      <div class="actions"><button class="ghost" data-back>Back</button><button class="primary" id="micNext" disabled>Continue</button></div>
+    </section>
+
+    <section class="step" data-step="3">
+      <h2>Try it <em>out loud</em></h2>
+      <p>One at a time. This guide stays on top, so you can always see what's next.</p>
+      <ul class="tries">
+        <li data-try="youtube"><span class="tick"></span>“Hey Coast, open YouTube”</li>
+        <li data-try="close"><span class="tick"></span>“Close it”</li>
+        <li data-try="hotel"><span class="tick"></span>“Find me a five-star hotel in Paris”</li>
+      </ul>
+      <div id="tryLast" class="msg"></div>
+      <div class="actions"><button class="ghost" data-back>Back</button><button class="primary" id="tryNext">Continue</button></div>
+    </section>
+
+    <section class="step" data-step="4">
+      <h2>The <em>essentials</em></h2>
+      <div class="tips">
+        <div><b>Open &amp; close</b><span>“Open Spotify”, “close it”, “close WhatsApp”.</span></div>
+        <div><b>Stop instantly</b><span>Say “stop, stop, stop.”</span></div>
+        <div><b>Quit Coast</b><span>Say “Hey Coast, quit.”</span></div>
+        <div><b>Pause &amp; resume</b><span>Tap the Coast mark to pause listening. Tap again to resume.</span></div>
+        <div><b>Settings</b><span>Double-tap the mark.</span></div>
+        <div><b>Busy rooms</b><span>Begin with “Hey Coast” so it knows you mean it.</span></div>
+        <div><b>Private conversations</b><span>Coast recognises when you're talking to someone else and stays out of it.</span></div>
+        <div><b>Your music</b><span>Lowers automatically while you speak.</span></div>
+      </div>
+      <div class="actions"><button class="ghost" data-back>Back</button><button class="primary" id="finish">Start using Coast</button></div>
+      <div class="credits">Footage: Pexels · Music: “Rainbows” by Kevin MacLeod (incompetech.com), CC BY 4.0 · Waves: “Ocean waves crushing” by Luftrum, CC BY 3.0</div>
+    </section>
+  </div>
+</div>
+<script src="onboarding.js"></script>
+</body>
+</html>

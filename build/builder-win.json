@@ -1,0 +1,22 @@
+{
+  "appId": "com.ori.coast",
+  "productName": "Coast Agent",
+  "directories": { "output": "dist" },
+  "asar": false,
+  "npmRebuild": false,
+  "files": ["**/*", "!dist/**", "!update-server/**", "!test/**", "!.github/**", "!docs/**"],
+  "afterPack": "<tools folder>/after-pack.cjs",
+  "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "src/icon.ico", "signAndEditExecutable": false },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "artifactName": "Coast-Setup.exe",
+    "shortcutName": "Coast Agent",
+    "createDesktopShortcut": "always",
+    "createStartMenuShortcut": true,
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false,
+    "installerIcon": "src/icon.ico",
+    "uninstallerIcon": "src/icon.ico"
+  }
+}

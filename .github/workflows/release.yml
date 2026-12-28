@@ -1,0 +1,66 @@
+# Builds the Windows installer (Coast-Setup.exe) from this repository, signs it with SignPath (when set up)
+# and publishes it as a GitHub release. Runs when a version tag (v1.2.3) is pushed.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Windows dependencies
+        run: |
+          npm install --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund
+          rm -rf node_modules/@node-llama-cpp/{win-arm64,win-x64-cuda,win-x64-cuda-ext,win-x64-vulkan}
+      - name: 4K welcome film (kept as a release asset, too big for git)
+        run: gh release download media --pattern intro-4k.mp4 --dir src/ui/media
+      - name: Build tools
+        run: |
+          mkdir -p /tmp/bt && cp build/after-pack.cjs /tmp/bt/
+          cd /tmp/bt && npm init -y >/dev/null && npm i --no-audit --no-fund electron-builder@26 resedit@2
+      - name: Build the app (Coast Agent.exe)
+        run: |
+          sed 's#"afterPack": "[^"]*"#"afterPack": "/tmp/bt/after-pack.cjs"#' build/builder-win.json > /tmp/builder.json
+          # electron-builder's own NSIS step needs Wine and fails on Linux: that's expected, the app folder is what we need
+          (cd /tmp/bt && npx electron-builder --win --x64 --projectDir "$GITHUB_WORKSPACE" --config /tmp/builder.json) || true
+          test -f "dist/win-unpacked/Coast Agent.exe"
+      - name: Installer (our own NSIS script, no Wine)
+        run: |
+          MK=$(find ~/.cache/electron-builder -path '*linux/makensis' | head -1)
+          N=$(dirname "$(dirname "$MK")")
+          chmod +x "$MK"
+          mkdir -p /tmp/inst && cp -r dist/win-unpacked /tmp/inst/app && cp build/coast.nsi src/icon.ico /tmp/inst/
+          cd /tmp/inst && NSISDIR="$N" "$MK" -V2 coast.nsi
+          ls -la /tmp/inst/Coast-Setup.exe
+      - uses: actions/upload-artifact@v4
+        id: unsigned
+        with:
+          name: Coast-Setup
+          path: /tmp/inst/Coast-Setup.exe
+      - name: Sign with SignPath
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: coast
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: /tmp/signed
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          F=/tmp/inst/Coast-Setup.exe
+          [ -f /tmp/signed/Coast-Setup.exe ] && F=/tmp/signed/Coast-Setup.exe
+          gh release create "$GITHUB_REF_NAME" "$F" --title "Coast $GITHUB_REF_NAME" --notes "Windows installer. Run Coast-Setup.exe: it installs for your user (no admin) and opens the welcome tour."

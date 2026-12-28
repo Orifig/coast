@@ -1,0 +1,8 @@
+node_modules/
+*.log
+.env
+update-server/.vercel
+update-server/bundle
+
+# the 4K welcome film is delivered via the update server (Vercel Blob), not git
+src/ui/media/intro-4k.mp4
