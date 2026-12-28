@@ -1675,6 +1675,7 @@ ipcMain.handle("get-settings", () => ({
   earlyStart: settings.earlyStart !== false,
   voiceTrained: !!settings.voiceProfile,
   trainOffered: !!settings.trainOffered,
+  onboarded: !!settings.onboarded,
   liveWords: settings.liveWords === true,
   hasVercelKey: !!getVercelKey(),
   duckMusic: settings.duckMusic !== false,
@@ -1943,8 +1944,12 @@ function openSettingsWindow() {
 ipcMain.on("open-settings", () => openSettingsWindow());
 
 // ---------- welcome tour (first start, or Settings → "Show the welcome tour again") ----------
+// The island knows when the tour is on (it then stays a dot: nothing may open over the guide).
+function tourChanged() { setTimeout(() => send({ type: "tour", on: tourWins().length > 0 }), 50); }
 function openOnboarding() {
   if (onboardWin && !onboardWin.isDestroyed()) { onboardWin.show(); onboardWin.focus(); return; }
+  send({ type: "tour", on: true });
+  settingsWin?.close();
   // Full screen, transparent, no title bar: the intro plays over the whole screen, then the guide sits under the Coast mark.
   const b = screen.getPrimaryDisplay().bounds;
   onboardWin = new BrowserWindow({
@@ -1962,7 +1967,7 @@ function openOnboarding() {
   tourTimer = setInterval(applyTourMouse, 40);
   onboardWin.loadFile(path.join(here, "ui", "onboarding.html"));
   onboardWin.once("ready-to-show", () => { onboardWin.show(); onboardWin.focus(); });
-  onboardWin.on("closed", () => { onboardWin = null; clearInterval(tourTimer); send({ type: "island-visible", on: true }); applyMouse(); });
+  onboardWin.on("closed", () => { onboardWin = null; clearInterval(tourTimer); send({ type: "island-visible", on: true }); applyMouse(); tourChanged(); });
   applyMouse(); // the island window stops catching clicks while the tour is open
   logTiming("welcome tour opened");
 }
@@ -2009,7 +2014,7 @@ function openGuide() {
   });
   guideWin.on("focus", () => logTiming("tour: guide window got focus"));
   guideWin.on("blur", () => logTiming("tour: guide window lost focus"));
-  guideWin.on("closed", () => { guideWin = null; applyMouse(); });
+  guideWin.on("closed", () => { guideWin = null; applyMouse(); tourChanged(); });
 }
 // The light has landed: the guide opens; the film window lets every click through and closes once its music has faded.
 ipcMain.on("tour-log", (_e, msg) => logTiming(`tour: ${String(msg).slice(0, 200)}`));

@@ -1,5 +1,5 @@
 // Coast welcome tour.
-// Act 1: real 4K footage of Amalfi (Pexels), vivid grade, music "Rainbows" (Kevin MacLeod) all the way through.
+// Act 1: real 4K footage of Amalfi (Pexels), vivid grade, music "Morning" (Kevin MacLeod) all the way through.
 //        The Coast logo rises out of the middle of the sea spinning very fast, shoots straight up, and slows
 //        down until it rests perfectly still where the Coast mark lives.
 // Act 2: the mark opens into a guide (key, mic test, three tries, essentials) in a small window of its own.

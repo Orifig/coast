@@ -24,6 +24,8 @@ const ICONS = [
 const iconFor = (t) => (ICONS.find(([re]) => re.test(t)) || [0, "•"])[1];
 
 function mode() {
+  // During the welcome tour the island stays a dot (or a one-line pill): no panels, questions or menus over the guide.
+  if (st.tourActive) return st.busy || st.flash || st.partial || st.download != null ? "live" : "dot";
   if (st.hover || st.settings || st.typing || st.ask || st.train) return "full";
   if (st.busy || st.flash || st.partial || st.download != null) return "live";
   return "dot";
@@ -149,7 +151,7 @@ island.addEventListener("click", (e) => {
   if (e.detail >= 2) {
     clearTimeout(clickTimer);
     if (canType()) { st.typing = true; render(); focusInput($("input")); }
-    else window.agent.openSettings();
+    else if (!st.tourActive) window.agent.openSettings();
     return;
   }
   clearTimeout(clickTimer);
@@ -476,6 +478,7 @@ window.agent.onEvent((ev) => {
     case "focus-input": if (!canType()) break; st.typing = true; render(); focusInput($("input")); break;
     case "toggle-mic": setListening(!st.micOn); break;
     case "island-visible": st.tourHidden = !ev.on; break; // render() below applies it
+    case "tour": st.tourActive = !!ev.on; if (ev.on) { st.train = null; st.typing = false; st.hover = false; } break;
     case "voice-command": submit(ev.text, ev.context || ""); break;
     case "voice-local":
       if (ev.keepTask) { st.steps.push(`↗ ${ev.result}`); break; } // quick command while Claude works
@@ -517,8 +520,7 @@ window.agent.onEvent((ev) => {
       st.download = ev.state === "downloading" ? ev.progress : null;
       // First time the voice is ready: offer the one-minute training once.
       if (ev.state === "ready" && !st.trainOfferDone) {
-        st.trainOfferDone = true;
-        window.agent.getSettings().then((s) => { if (!s.voiceTrained && !s.trainOffered && !st.busy) { st.train = { state: "offer" }; render(); } });
+        st.trainOfferDone = true; // (the 'Train to my voice?' offer is gone: cloud hearing doesn't need it, and it popped up over the tour)
       }
       if (ev.state === "error") { st.micOn = false; st.voiceBroken = true; flash(`Voice: ${ev.message}`, 7000); }
       break;
@@ -536,7 +538,7 @@ window.agent.onEvent((ev) => {
   st.micDevice = s.micDevice || "";
   if (s.needsPin) { st.needsPin = true; st.typing = true; $("pinRow").classList.remove("hidden"); render(); focusInput($("pinInput")); }
   render();
-  if (!s.hasKey) window.agent.openSettings();
+  if (!s.hasKey && s.onboarded) window.agent.openSettings(); // first start: the welcome tour asks for the key, nothing else pops up
   if (s.listen) setListening(true, false);
 })();
 
