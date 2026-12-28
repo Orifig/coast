@@ -1750,8 +1750,12 @@ async function runUpdateCheck(force = false) {
     logTiming(`update check: ${r.status}${r.error ? ` (${r.error})` : ""}`);
     if (r.status !== "updated") setTimeout(() => syncMedia(token).catch((e) => logTiming(`media sync failed: ${e.message}`)), 30000);
     if (r.status === "updated") {
-      send({ type: "done", text: "Updated to the newest version, restarting…" });
-      const restart = () => { if (running) return setTimeout(restart, 3000); app.relaunch(); app.exit(0); };
+      // never in the middle of something: a task, or the welcome tour (a restart replayed the intro mid-tour)
+      const restart = () => {
+        if (running || tourWins().length || !settings.onboarded) return setTimeout(restart, 3000);
+        send({ type: "done", text: "Updated to the newest version, restarting…" });
+        setTimeout(() => { app.relaunch(); app.exit(0); }, 1200);
+      };
       setTimeout(restart, 1500);
     } else if (r.status === "needs-full-download") {
       send({ type: "error", message: "A bigger update is ready: download the new USB zip from GitHub (releases)." });
