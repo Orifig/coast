@@ -529,11 +529,12 @@ async function initVoice() {
     }
     removeOldModels(dir, { live: settings.liveWords === true });
     // Your own voice model: fetch it in the background (about 890 MB, once), then switch to it without a restart.
-    setTimeout(() => fetchPersonalVoice(dir).catch((e) => logTiming(`personal voice model download failed: ${e.message}`)), 15000);
+    if (!PORTABLE) setTimeout(() => fetchPersonalVoice(dir).catch((e) => logTiming(`personal voice model download failed: ${e.message}`)), 15000);
     send({ type: "voice-status", state: "loading" });
     const engine = new VoiceEngine(dir, { personal: settings.personalVoice === true, live: settings.liveWords === true, lazyAsr: essentialOnly });
     // The backups (Parakeet hearing, local "is this for me?" model) download quietly later, in case the internet/cloud fails.
-    if (essentialOnly && missingModels(dir, { token, live }).length) {
+    // Not on a USB stick: 1.7 GB onto a slow stick would crawl for ages and slow everything down (hearing is in the cloud).
+    if (essentialOnly && !PORTABLE && missingModels(dir, { token, live }).length) {
       setTimeout(() => ensureModels(dir, () => {}, { token, live }).then(() => logTiming("backup voice models downloaded")).catch((e) => logTiming(`backup models download failed: ${e.message}`)), 90000);
     }
     await engine.init();

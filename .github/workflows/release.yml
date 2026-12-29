@@ -42,6 +42,12 @@ jobs:
           mkdir -p /tmp/inst && cp -r dist/win-unpacked /tmp/inst/app && cp build/coast.nsi src/icon.ico /tmp/inst/
           cd /tmp/inst && NSISDIR="$N" "$MK" -V2 coast.nsi
           ls -la /tmp/inst/Coast-Setup.exe
+      - name: USB stick zip (no install: unzip onto the stick and run)
+        run: |
+          mkdir -p /tmp/usb && cp -r dist/win-unpacked "/tmp/usb/Coast"
+          rm -f /tmp/usb/Coast/resources/app/src/ui/media/intro-4k*.mp4
+          printf 'Coast runs from this folder: settings and key are kept in the data folder next to it, nothing goes on the PC.\r\n' > /tmp/usb/Coast/portable.txt
+          cd /tmp/usb && zip -qr -9 /tmp/Coast-USB.zip Coast && ls -la /tmp/Coast-USB.zip && find Coast -type f | wc -l
       - uses: actions/upload-artifact@v4
         id: unsigned
         with:
@@ -63,4 +69,4 @@ jobs:
         run: |
           F=/tmp/inst/Coast-Setup.exe
           [ -f /tmp/signed/Coast-Setup.exe ] && F=/tmp/signed/Coast-Setup.exe
-          gh release create "$GITHUB_REF_NAME" "$F" --title "Coast $GITHUB_REF_NAME" --notes "Windows installer. Run Coast-Setup.exe: it installs for your user (no admin) and opens the welcome tour."
+          gh release create "$GITHUB_REF_NAME" "$F" /tmp/Coast-USB.zip --title "Coast $GITHUB_REF_NAME" --notes "Coast-Setup.exe: installs for your user (no admin). Coast-USB.zip: no install - unzip it onto a USB stick, open the Coast folder, run Coast Agent.exe."
