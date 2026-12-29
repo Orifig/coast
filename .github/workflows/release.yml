@@ -74,7 +74,7 @@ jobs:
   # The Mac version (Apple Silicon), built on GitHub's own Mac and signed "ad hoc" (not by Apple: first open needs one extra click).
   mac:
     needs: build
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
