@@ -42,7 +42,7 @@ jobs:
           mkdir -p /tmp/inst && cp -r dist/win-unpacked /tmp/inst/app && cp build/coast.nsi src/icon.ico /tmp/inst/
           cd /tmp/inst && NSISDIR="$N" "$MK" -V2 coast.nsi
           ls -la /tmp/inst/Coast-Setup.exe
-      - name: USB stick zip (no install: unzip onto the stick and run)
+      - name: "USB stick zip (no install, unzip onto the stick and run)"
         run: |
           mkdir -p /tmp/usb && cp -r dist/win-unpacked "/tmp/usb/Coast"
           rm -f /tmp/usb/Coast/resources/app/src/ui/media/intro-4k*.mp4
