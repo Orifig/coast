@@ -45,12 +45,15 @@ export async function checkForUpdate({ appDir, tmpDir, token, log = () => {} }) 
   const src = path.join(appDir, "src");
   const backup = path.join(appDir, "src.old");
   fs.rmSync(backup, { recursive: true, force: true });
-  fs.cpSync(src, backup, { recursive: true });
+  // back up only the code: the films (ui/media, 100+ MB) aren't in updates and stay where they are
+  // (copying them made updates crawl on USB sticks, and closing Coast mid-copy left a broken app)
+  const notMedia = (p) => !p.replace(/\\/g, "/").includes("/ui/media/");
+  fs.cpSync(src, backup, { recursive: true, filter: notMedia });
   try {
     fs.cpSync(path.join(root, "src"), src, { recursive: true, force: true });
     fs.writeFileSync(versionFile, got);
   } catch (e) {
-    fs.cpSync(backup, src, { recursive: true, force: true }); // put the old code back
+    fs.cpSync(backup, src, { recursive: true, force: true }); // put the old code back (films were never touched)
     return { status: "error", error: e.message };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

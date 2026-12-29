@@ -139,8 +139,9 @@ function scheduleDriveCopy(logFile) {
       const dir = path.join(drive, "Claude Agent");
       fs.mkdirSync(dir, { recursive: true });
       const lines = fs.readFileSync(logFile, "utf8").split("\n");
-      fs.writeFileSync(path.join(dir, "claude-agent-log.txt"), lines.slice(-3000).join("\n"));
-      fs.writeFileSync(path.join(dir, "claude-agent-log-latest.txt"), lines.slice(-150).join("\n")); // short version
+      const base = PORTABLE ? "coast-usb-log" : "claude-agent-log"; // the USB copy gets its own file (it used to be invisible)
+      fs.writeFileSync(path.join(dir, `${base}.txt`), lines.slice(-3000).join("\n"));
+      fs.writeFileSync(path.join(dir, `${base}-latest.txt`), lines.slice(-150).join("\n")); // short version
     } catch {}
   }, delay);
 }
@@ -1232,9 +1233,10 @@ app.whenReady().then(async () => {
   if (dropOldKeys()) saveSettingsFile(settings);
   setTimeout(() => runUpdateCheck(), 4000); // once the window is up
   setTimeout(() => uploadVoiceRecordings().catch((e) => logTiming(`voice upload failed: ${e.message}`)), 20000);
+  if (PORTABLE) logTiming(`USB copy: data in ${app.getPath("userData")}, key saved: ${!!settings.vercelKeyEnc}, readable: ${!!getVercelKey()}, PIN: ${vault.needsPin ? "locked" : settings.pinCheck ? "unlocked" : "none"}`);
   logTiming(`=== App started${LOW_END ? ` | slow-PC mode (${Math.round(os.totalmem() / 1e9)} GB, ${os.cpus().length} cores)` : ""} | speed ${settings.model} | hearing ${settings.stt} | log copy in Google Drive: ${findMyDrive() ?? "Google Drive for desktop not found"} ===`);
   // Installed Windows app: become "Coast Agent.exe" with the current logo (code updates never touch the exe).
-  if (app.isPackaged) {
+  if (app.isPackaged && !PORTABLE) { // never on a USB stick: copying a 180 MB exe there is slow and got cut off
     const next = await rebrand({ execPath: process.execPath, srcDir: here, log: logTiming }).catch((e) => { logTiming(`rebrand failed: ${e.message}`); return null; });
     if (next) { app.relaunch({ execPath: next, args: [] }); app.exit(0); return; }
   }
@@ -2059,7 +2061,7 @@ async function syncMedia(token) {
   if (!r.ok) return;
   const { items = [] } = await r.json();
   for (const it of items) {
-    if (!/^[a-z0-9.-]+$/i.test(it.name) || (it.name.includes("4k") && LOW_END)) continue;
+    if (!/^[a-z0-9.-]+$/i.test(it.name) || (it.name.includes("4k") && (LOW_END || PORTABLE))) continue; // USB sticks keep the 1080p film
     const dest = path.join(dir, it.name);
     const known = settings.mediaSha?.[it.name];
     if (known === it.sha256 && fs.existsSync(dest) && fs.statSync(dest).size === it.size) continue;
@@ -2090,11 +2092,14 @@ ipcMain.handle("check-key", async (_e, key) => {
     if (r.status === 401 || r.status === 403) return { ok: false, error: "That key didn't work. Check you copied all of it." };
     if (!r.ok) return { ok: false, error: `Couldn't check the key right now (${r.status}). Check your internet and try again.` };
     const d = await r.json().catch(() => ({}));
-    settings.vercelKeyEnc = vault.encrypt(k) || settings.vercelKeyEnc;
+    try { settings.vercelKeyEnc = vault.encrypt(k) || settings.vercelKeyEnc; }
+    catch (e) { logTiming(`welcome tour: key NOT saved: ${e.message}`); return { ok: false, error: vault.needsPin ? "Unlock with your USB PIN first, then paste the key again." : `Couldn't save the key: ${e.message}` }; }
     client = null; router = null;
-    dropOldKeys(); applyCloudStt(); saveSettingsFile(settings);
+    dropOldKeys(); applyCloudStt();
+    try { saveSettingsFile(settings); }
+    catch (e) { logTiming(`welcome tour: key NOT saved (settings file): ${e.message}`); return { ok: false, error: `Couldn't save the key on this drive: ${e.message}` }; }
     setTimeout(() => runUpdateCheck(true), 500);
-    logTiming("welcome tour: key saved");
+    logTiming(`welcome tour: key saved${PORTABLE ? ` on the USB stick (${settingsFile()}, readable back: ${getVercelKey() === k})` : ""}`);
     return { ok: true, balance: d.balance ?? null };
   } catch (e) {
     return { ok: false, error: "Couldn't reach Vercel. Check your internet and try again." };
