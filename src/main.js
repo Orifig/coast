@@ -513,6 +513,14 @@ let wakeUntil = 0; // right after a bare "Hey Claude": the next sentence is the 
 let burstDone = [];
 let lastRunIgnored = false; // what was done in this burst, as context for the next step
 
+let warmAt = 0;
+/** Open (or keep open) the connection to the AI gateway: free, and the next real request skips the handshake. */
+function warmGateway() {
+  if (Date.now() - warmAt < 2500) return;
+  warmAt = Date.now();
+  fetch(`${GATEWAY}/v1/models`, { signal: AbortSignal.timeout(5000) }).then((r) => r.arrayBuffer()).catch(() => {});
+}
+
 async function initVoice() {
   if (voiceInit) return voiceInit;
   voiceInit = (async () => {
@@ -574,6 +582,7 @@ async function initVoice() {
       duckWhileTalking(on);
       // You started talking: get Claude ready now, so the answer comes faster.
       if (on) { early.fired = false; early.partial = ""; clearTimeout(early.timer); }
+      if (!running) warmGateway(); // open the connection now (start and end of speech): the first step skips ~0.2 s of handshake
       if (on && !running && settings.geminiFirst === false) { const c = getClient(); if (c) { agent.client = c; agent.prewarm(settings.model, settings.effort); } }
     });
     engine.on("partial", (text) => { send({ type: "partial", text }); onPartial(text); }); // live captions while you talk

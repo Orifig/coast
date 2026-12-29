@@ -182,11 +182,11 @@ export class Computer {
   }
 
   /** A sharp JPEG of the whole screen (for Gemini quick clicks): { data, width, height } in its own pixels. */
-  async sharpShot(maxW = 1440) {
+  async sharpShot(maxW = 1440, q = 88) {
     if (!this.screen) await this.init();
     const k = Math.min(1, maxW / this.screen.width);
     const outW = Math.round(this.screen.width * k), outH = Math.round(this.screen.height * k);
-    const data = await this.host.send("frame", { w: this.screen.width, h: this.screen.height, outW, outH, q: 88 });
+    const data = await this.host.send("frame", { w: this.screen.width, h: this.screen.height, outW, outH, q });
     return { data, width: outW, height: outH, media: "image/jpeg" };
   }
 
