@@ -54,13 +54,19 @@ if (process.platform === "win32") app.setAppUserModelId("Coast Agent");
 
 // ---------- settings (API key is encrypted with Windows' own protection) ----------
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
+const settingsBak = () => path.join(app.getPath("userData"), "settings.bak.json");
+let settingsRecovered = null;
 const SETTINGS_VERSION = 11;
 const defaults = { settingsVersion: SETTINGS_VERSION, liveView: true, shareLog: true, stt: "cloud", sensitivity: 1.5, micDevice: "", model: DEFAULT_MODEL, effort: "low", speak: false, maxSteps: 60, listen: true, haikuCheck: true, showHeard: true, earlyStart: true, liveWords: false, onboarded: false };
 
 function loadSettings() {
   let saved;
-  try { saved = JSON.parse(fs.readFileSync(settingsFile(), "utf8")); }
-  catch { return { ...defaults }; }
+  // A half-written file (Coast closed / stick pulled mid-save) must not wipe the key: fall back to the last good copy.
+  for (const f of [settingsFile(), settingsFile() + ".tmp", settingsBak()]) {
+    try { saved = JSON.parse(fs.readFileSync(f, "utf8")); if (saved && typeof saved === "object") { if (f !== settingsFile()) settingsRecovered = f; break; } } catch {}
+    saved = undefined;
+  }
+  if (!saved) return { ...defaults };
   const s = { ...defaults, ...saved };
   const v = saved.settingsVersion ?? 1;
   if (v < 2) s.effort = "low"; // faster default
@@ -146,8 +152,13 @@ function scheduleDriveCopy(logFile) {
   }, delay);
 }
 function saveSettingsFile(s) {
-  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+  const f = settingsFile(), tmp = f + ".tmp";
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  // All-or-nothing: write a temp file, flush it to the disk (USB sticks cache writes), then swap it in.
+  const fd = fs.openSync(tmp, "w");
+  try { fs.writeSync(fd, JSON.stringify(s, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { if (fs.existsSync(f)) { JSON.parse(fs.readFileSync(f, "utf8")); fs.copyFileSync(f, settingsBak()); } } catch {} // keep the last good copy
+  try { fs.renameSync(tmp, f); } catch { fs.copyFileSync(tmp, f); fs.rmSync(tmp, { force: true }); } // Windows: a virus scanner can briefly lock the file
 }
 let vault = null;
 function getElevenKey() { return ""; } // ElevenLabs removed (Ori 2026-12-26): hearing is always on this PC
@@ -1233,6 +1244,7 @@ app.whenReady().then(async () => {
   if (dropOldKeys()) saveSettingsFile(settings);
   setTimeout(() => runUpdateCheck(), 4000); // once the window is up
   setTimeout(() => uploadVoiceRecordings().catch((e) => logTiming(`voice upload failed: ${e.message}`)), 20000);
+  if (settingsRecovered) logTiming(`settings.json was damaged: restored from ${path.basename(settingsRecovered)}`);
   if (PORTABLE) logTiming(`USB copy: data in ${app.getPath("userData")}, key saved: ${!!settings.vercelKeyEnc}, readable: ${!!getVercelKey()}, PIN: ${vault.needsPin ? "locked" : settings.pinCheck ? "unlocked" : "none"}`);
   logTiming(`=== App started${LOW_END ? ` | slow-PC mode (${Math.round(os.totalmem() / 1e9)} GB, ${os.cpus().length} cores)` : ""} | speed ${settings.model} | hearing ${settings.stt} | log copy in Google Drive: ${findMyDrive() ?? "Google Drive for desktop not found"} ===`);
   // Installed Windows app: become "Coast Agent.exe" with the current logo (code updates never touch the exe).
