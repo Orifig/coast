@@ -70,3 +70,56 @@ jobs:
           F=/tmp/inst/Coast-Setup.exe
           [ -f /tmp/signed/Coast-Setup.exe ] && F=/tmp/signed/Coast-Setup.exe
           gh release create "$GITHUB_REF_NAME" "$F" /tmp/Coast-USB.zip --title "Coast $GITHUB_REF_NAME" --notes "Coast-Setup.exe: installs for your user (no admin). Coast-USB.zip: no install - unzip it onto a USB stick, open the Coast folder, run Coast Agent.exe."
+
+  # The Mac version (Apple Silicon), built on GitHub's own Mac and signed "ad hoc" (not by Apple: first open needs one extra click).
+  mac:
+    needs: build
+    runs-on: macos-14
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Mac dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Build Coast Agent.app
+        run: |
+          rm -f src/ui/media/intro-4k*.mp4
+          cat > /tmp/builder-mac.json <<'JSON'
+          {
+            "appId": "com.ori.coast",
+            "productName": "Coast Agent",
+            "directories": { "output": "dist" },
+            "asar": false,
+            "npmRebuild": false,
+            "files": ["**/*", "!dist/**", "!update-server/**", "!test/**", "!.github/**", "!docs/**", "!build/**"],
+            "mac": {
+              "target": [{ "target": "dir", "arch": ["arm64"] }],
+              "icon": "src/icon.png",
+              "identity": null,
+              "category": "public.app-category.productivity",
+              "extendInfo": {
+                "LSUIElement": true,
+                "NSMicrophoneUsageDescription": "Coast listens for your voice commands.",
+                "NSCameraUsageDescription": "Coast can look through the camera when you ask it to.",
+                "NSAppleEventsUsageDescription": "Coast controls apps (System Events, Spotify, Music) when you ask it to."
+              }
+            }
+          }
+          JSON
+          npx -y electron-builder@26 --mac --arm64 --config /tmp/builder-mac.json
+          APP="$(ls -d dist/mac-arm64/*.app | head -1)"
+          codesign --force --deep -s - "$APP"
+          codesign --verify --deep "$APP" && echo signed
+          ditto -c -k --keepParent "$APP" Coast-Mac.zip
+          ls -la Coast-Mac.zip
+      - name: Add to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          gh release upload "$GITHUB_REF_NAME" Coast-Mac.zip --clobber
+          gh release view "$GITHUB_REF_NAME" --json body -q .body > /tmp/notes.txt
+          printf '\n\nCoast-Mac.zip (Apple Silicon Macs, M1 or newer, test version): unzip, drag Coast Agent to Applications, then right-click it > Open > Open (only the first time). If macOS says it is damaged, run once in Terminal: xattr -cr "/Applications/Coast Agent.app". Then allow Microphone, Accessibility and Screen Recording in System Settings > Privacy & Security.\n' >> /tmp/notes.txt
+          gh release edit "$GITHUB_REF_NAME" --notes-file /tmp/notes.txt
+
