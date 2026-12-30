@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld("agent", {
   revealKeys: (pin) => ipcRenderer.invoke("reveal-keys", pin),
   copyText: (t) => ipcRenderer.invoke("copy-text", t),
   saveSettings: (s) => ipcRenderer.invoke("save-settings", s),
+  cliStatus: (kind) => ipcRenderer.invoke("cli-status", kind),
+  cliLogin: (kind) => ipcRenderer.invoke("cli-login", kind),
   mouseOver: (on) => ipcRenderer.send("mouse-over", on),
   islandRects: (r) => ipcRenderer.send("island-rects", r),
   wantFocus: () => ipcRenderer.send("want-focus"),

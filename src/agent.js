@@ -94,6 +94,37 @@ export const FIND_TOOL = {
   strict: true,
 };
 
+export const WAIT_FOR_TOOL = {
+  name: "wait_for",
+  description:
+    "Wait until a button, message or text appears in the window in front, checked on the PC without screenshots (fast, no extra steps). " +
+    "Separate choices with |, e.g. \"Save|Retry\" or \"Download complete|Failed\". Returns which one appeared and where, or that it timed out. " +
+    "Use it instead of wait/screenshots when you know what you're waiting for.",
+  input_schema: {
+    type: "object",
+    properties: {
+      text: { type: "string", description: "What should appear; several choices separated by |." },
+      timeout_seconds: { type: "number", description: "Give up after this long (default 8, max 30)." },
+    },
+    required: ["text"],
+  },
+};
+
+export const WAIT_GONE_TOOL = {
+  name: "wait_gone",
+  description:
+    "Wait until something disappears from the window in front (\"Uploading\", \"Loading|Please wait\", a spinner's text), checked on the PC without screenshots. " +
+    "Use it instead of repeated waits/screenshots while something finishes.",
+  input_schema: {
+    type: "object",
+    properties: {
+      text: { type: "string", description: "What should go away; several choices separated by |." },
+      timeout_seconds: { type: "number", description: "Give up after this long (default 8, max 30)." },
+    },
+    required: ["text"],
+  },
+};
+
 export const DRAW_TOOL = {
   name: "draw_on_screen",
   description:
@@ -224,7 +255,7 @@ export function sanitizeServerTools(messages, strict = false) {
   }
 }
 
-export const ALL_TOOLS = [{ type: "computer_toolset_20260801" }, ASK_USER_TOOL, OPEN_APP_TOOL, MEDIA_TOOL, LOOK_BACK_TOOL, FIND_TOOL, DRAW_TOOL, CLEAR_TOOL, CAMERA_TOOL, AUTO_KEYS_TOOL, STOP_AUTO_KEYS_TOOL, NOT_FOR_ME_TOOL, SOUND_TOOL, ANSWER_STYLE_TOOL, PREFERENCE_TOOL, SMARTER_TOOL, ...WEB_TOOLS];
+export const ALL_TOOLS = [{ type: "computer_toolset_20260801" }, ASK_USER_TOOL, OPEN_APP_TOOL, MEDIA_TOOL, LOOK_BACK_TOOL, FIND_TOOL, WAIT_FOR_TOOL, WAIT_GONE_TOOL, DRAW_TOOL, CLEAR_TOOL, CAMERA_TOOL, AUTO_KEYS_TOOL, STOP_AUTO_KEYS_TOOL, NOT_FOR_ME_TOOL, SOUND_TOOL, ANSWER_STYLE_TOOL, PREFERENCE_TOOL, SMARTER_TOOL, ...WEB_TOOLS];
 
 // Instructions as a cacheable block, so the shared prefix (tools + instructions) can be pre-warmed.
 export function systemBlocks(screen) {
@@ -238,7 +269,7 @@ export function systemPrompt(screen) {
 Screen: screenshots are ${screen.outW}x${screen.outH} pixels. Use pixel coordinates in that space.
 
 How to work:
-- Never add wait just in case: the app automatically waits for pages to finish loading before every screenshot. Only use wait for something slow you can see is still happening (a download, a video).
+- Never add wait just in case: the app automatically waits for pages to finish loading before every screenshot. When you are waiting for something you can name, use wait_for ("Save|Retry", "Sent") or wait_gone ("Uploading", "Loading") instead of wait + screenshots: they check on the PC and return as soon as it happens. Use plain wait only when there's nothing named to wait for (a video, an animation).
 - Fast games (2048, Tetris, anything "as fast as you can"): use auto_keys so play never pauses, with a good repeating pattern (2048: keep the biggest tile in a corner, e.g. ["Down","Left","Down","Right"], using Up only when stuck). Keep watching with screenshots and call auto_keys again to change the pattern when the board needs it. When it's game over or the user says stop, call stop_auto_keys.
 - Other live things (a quiz, a score you keep): look often and react to what you see.
 - Be fast. Do several actions in one go when you can predict them (e.g. click a box, type, press Return), and end that group with a screenshot to check the result.
@@ -316,7 +347,8 @@ export class Agent {
    * @param {(e:object)=>void} o.onEvent  UI updates
    * @param {(q:string)=>Promise<string>} o.askUser
    */
-  constructor({ client, computer, onEvent = () => {}, askUser, openApp, mediaControl, draw, lookThroughCamera, setSound, setPref, getContext }) {
+  constructor({ client, computer, onEvent = () => {}, askUser, openApp, mediaControl, draw, lookThroughCamera, setSound, setPref, getContext, waitUi }) {
+    this.waitUi = waitUi; // (mode "appear"|"gone", text, seconds, signal) -> result text
     this.setPref = setPref;
     this.getContext = getContext;
     this.setSound = setSound;
@@ -337,10 +369,18 @@ export class Agent {
     (this.pending ??= []).push(text);
   }
 
+  /**
+   * Live steering: the sentence so far while the user is still talking (each update REPLACES the last one, so a
+   * slow step never gets three outdated versions), or the final sentence. null clears it. Kept across reset().
+   */
+  setSteer(note) { this.steer = note || null; }
+
   takePending() {
     const p = this.pending ?? [];
     this.pending = [];
-    return p.length ? `The user just added (continue with this too): ${p.map((t) => `"${t}"`).join(", then ")}` : null;
+    const steer = this.steer; this.steer = null;
+    const added = p.length ? `The user just added (continue with this too): ${p.map((t) => `"${t}"`).join(", then ")}` : "";
+    return [steer, added].filter(Boolean).join("\n") || null;
   }
 
   reset() {
@@ -371,7 +411,7 @@ export class Agent {
     return writing ? SMART_MODEL : FAST_MODEL;
   }
 
-  async run(text, { model = DEFAULT_MODEL, effort = "low", maxSteps = 60, signal, startSmart = false } = {}) {
+  async run(text, { model = DEFAULT_MODEL, effort = "low", maxSteps = 60, signal, startSmart = false, opened = [], freshLook = false } = {}) {
     if (this.shouldStartFresh()) {
       const total = this.totalCost;
       this.reset();
@@ -379,7 +419,7 @@ export class Agent {
       this.onEvent({ type: "fresh" });
     }
     const screen = await this.computer.init();
-    const look = this.computer.look ? await this.computer.look({ fresh: false }) : { data: await this.computer.screenshot(), media: "image/png" };
+    const look = this.computer.look ? await this.computer.look({ fresh: freshLook }) : { data: await this.computer.screenshot(), media: "image/png" };
     const before = this.computer.history ? this.computer.history() : [];
     let windowsNote = "";
     try {
@@ -400,7 +440,7 @@ export class Agent {
     if (last?.role === "user") last.content.push(...content);
     else this.messages.push({ role: "user", content });
 
-    this.opened = new Map(); // addresses/apps opened in this task (open each only once)
+    this.opened = new Map([...opened].map((x) => [String(x).trim().toLowerCase(), 1])); // addresses/apps opened in this task (open each only once; a resumed task keeps its list)
     this.request = String(text);
     // "auto": start fast (Haiku), switch to Sonnet if the task turns out hard.
     const auto = model === "auto";
@@ -552,6 +592,12 @@ export class Agent {
         catch { return { type: "tool_result", tool_use_id: tu.id, content: [{ type: "text", text: "This app didn't share its buttons in time. Use the screenshot instead." }] }; }
         const lines = list.map((e) => `${e.type} "${e.name}" at [${e.x}, ${e.y}]`);
         return { type: "tool_result", tool_use_id: tu.id, content: [{ type: "text", text: lines.length ? lines.join("\n") : "Nothing matching was found in the active window. Look at the screenshot instead." }] };
+      }
+      if ((tu.name === "wait_for" || tu.name === "wait_gone") && this.waitUi) {
+        const what = String(tu.input?.text ?? "");
+        this.onEvent({ type: "action", text: `${tu.name === "wait_for" ? "Waiting for" : "Waiting until gone:"} "${what.slice(0, 40)}"` });
+        const msg = await this.waitUi(tu.name === "wait_for" ? "appear" : "gone", what, tu.input?.timeout_seconds, signal);
+        return { type: "tool_result", tool_use_id: tu.id, content: [{ type: "text", text: msg }] };
       }
       if ((tu.name === "draw_on_screen" || tu.name === "clear_drawings") && this.draw) {
         const id = await this.draw(tu.name, tu.input ?? {});

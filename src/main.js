@@ -2,12 +2,12 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { app, BrowserWindow, ipcMain, globalShortcut, screen, safeStorage, session, systemPreferences, clipboard, dialog } from "electron";
+import { app, BrowserWindow, ipcMain, globalShortcut, screen, safeStorage, session, systemPreferences, clipboard, dialog, shell } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
-import { Agent, StoppedError, MODELS, DEFAULT_MODEL } from "./agent.js";
+import { Agent, StoppedError, MODELS, DEFAULT_MODEL, FAST_MODEL, costOf } from "./agent.js";
 import { Computer, WinHost, LiveView, MOD } from "./computer.js";
 import { Vault } from "./vault.js";
 import { UPDATE_SERVER, checkForUpdate } from "./updater.js";
@@ -18,8 +18,14 @@ import { parseOpenCommand, parseLocalCommand, parseCloseCommand, resolveTarget, 
 import { VoiceEngine } from "./voice/engine.js";
 import { Router, webAddress, quickAction, planStart } from "./router.js";
 import { geminiPoint } from "./gemini.js";
+import { tabSwitchTarget, pickTab, isBackgroundMonologue } from "./tabs.js";
 import { GeminiAgent } from "./geminiAgent.js";
+import { CliEngine, CliAgent, checkCli, openLogin, isCliEngine, cliProblemText, ENGINES as CLI_ENGINES } from "./cliAgent.js";
 import { createElectronDriver, research as sandboxResearch } from "./sandbox.js";
+import { waitUntil, waitMs, describeWait } from "./waits.js";
+import { isPointerQuestion, explainPointer } from "./pointer.js";
+import { TaskStack, isNewTask, controlPhrase, resumeNote } from "./tasks.js";
+import { Steerer, wordsOf, isLeadIn, hasDestination, isMonologue, steerNote } from "./steer.js";
 import { prompterSentences } from "./voice/prompter-sentences.js";
 import { trainingSentences, learnCorrections, wordErrors, suggestSensitivity, applyCorrections, safeFixes } from "./voice/profile.js";
 import { LocalGate, decide, isFiller, looksLikeCommand, startsLikeCommand, cleanHeard, stripWakeWord } from "./voice/gate.js";
@@ -57,7 +63,7 @@ const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 const settingsBak = () => path.join(app.getPath("userData"), "settings.bak.json");
 let settingsRecovered = null;
 const SETTINGS_VERSION = 11;
-const defaults = { settingsVersion: SETTINGS_VERSION, liveView: true, shareLog: true, stt: "cloud", sensitivity: 1.5, micDevice: "", model: DEFAULT_MODEL, effort: "low", speak: false, maxSteps: 60, listen: true, haikuCheck: true, showHeard: true, earlyStart: true, liveWords: false, onboarded: false };
+const defaults = { settingsVersion: SETTINGS_VERSION, liveView: true, shareLog: true, stt: "cloud", sensitivity: 1.5, micDevice: "", model: DEFAULT_MODEL, effort: "low", speak: false, maxSteps: 60, listen: true, haikuCheck: true, showHeard: true, earlyStart: true, usePointer: true, liveWords: false, onboarded: false };
 
 function loadSettings() {
   let saved;
@@ -102,7 +108,24 @@ function logTiming(line) {
     const d = new Date();
     fs.appendFileSync(f, `${d.toISOString().slice(0, 10)} ${d.toTimeString().slice(0, 8)}  ${line}\n`);
     scheduleDriveCopy(f);
+    scheduleCloudLog(f);
   } catch {}
+}
+
+// The log also goes to Coast's own update server (private), so it can be read from copies without Google Drive
+// (Mac, USB stick, school PCs). Same "share my log" switch as the Drive copy; needs the Vercel key.
+let cloudLogTimer = null;
+function scheduleCloudLog(logFile) {
+  if (cloudLogTimer || (settings && settings.shareLog === false)) return;
+  cloudLogTimer = setTimeout(async () => {
+    try {
+      const key = getVercelKey();
+      if (!key) return;
+      const lines = fs.readFileSync(logFile, "utf8").split("\n").slice(-2000).join("\n");
+      const name = process.platform === "darwin" ? "mac" : PORTABLE ? "usb" : "pc";
+      await fetch(`${UPDATE_SERVER}/api/log-upload?name=${name}`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "text/plain" }, body: lines, signal: AbortSignal.timeout(20000) });
+    } catch {} finally { cloudLogTimer = null; }
+  }, 15000);
 }
 
 let myDrive = undefined; // undefined = not looked yet, null = not found
@@ -224,6 +247,40 @@ let computer;
 let running = null; // AbortController of the current task
 let pendingAnswer = null; // resolver for ask_user
 
+// ---------- task stack: pause a task for a different command, then go back to it (newest first) ----------
+const taskStack = new TaskStack();
+let currentTask = null; // { said, did: [], opened: Set, startedAt }
+let switching = null;   // { kind: "pause" | "scratch", task, next: { text, context } | null }: why the running task is being stopped
+let awaitingNext = 0;   // when a paused task's replacement was sent (don't resume before it has run)
+let pendingResume = null; // the paused task being started again
+/** Stop / Esc / "stop": also forget every paused task. */
+function stopAll() {
+  const n = taskStack.clear();
+  if (n) logTiming(`  task stack: cleared ${n} paused task${n === 1 ? "" : "s"}`);
+  switching = null; pendingResume = null; awaitingNext = 0;
+  running?.abort();
+}
+/** Pause (or drop, for "scratch that") the running task, then run `next` if given. */
+function switchTask(kind, next) {
+  if (!running || !currentTask) return false;
+  switching = { kind, task: currentTask, next };
+  running.abort();
+  return true;
+}
+/** After a task ends: go back to the most recently paused one. */
+function scheduleResume(delay = 400) {
+  setTimeout(() => {
+    if (running || pendingAnswer || !taskStack.size) return;
+    if (awaitingNext && Date.now() - awaitingNext < 8000) return scheduleResume(1000); // the new task hasn't started yet
+    awaitingNext = 0;
+    const t = taskStack.pop();
+    pendingResume = t;
+    logTiming(`  task stack: resuming "${t.said.slice(0, 80)}" (${taskStack.size} still paused)`);
+    send({ type: "action", text: `↩ Back to: ${t.said.slice(0, 60)}` });
+    send({ type: "voice-command", text: t.said, context: resumeNote(t, t.pausedFor) });
+  }, delay);
+}
+
 // ---------- webcam photo (taken by the island window, which has camera access) ----------
 let camSeq = 0;
 const camWaiting = new Map();
@@ -261,7 +318,9 @@ async function draw(name, input) {
     return null;
   }
   if (!computer.screen) await computer.init();
-  const sf = screen.getPrimaryDisplay().scaleFactor || 1;
+  // Windows: the helper works in real pixels (DIP = pixels / scale). Mac: it already works in points (= DIP), so no division
+  // (dividing by 2 on a Retina Mac put every drawing at half its place).
+  const sf = process.platform === "darwin" ? 1 : screen.getPrimaryDisplay().scaleFactor || 1;
   const k = 1 / (computer.fit.scale * sf); // screenshot px -> DIP
   const item = { ...input, id: input.id || `d${++drawCount}` };
   for (const key of ["x", "y", "x2", "y2", "w", "h"]) if (typeof item[key] === "number") item[key] = Math.round(item[key] * k);
@@ -281,6 +340,7 @@ setInterval(raiseOverlay, 4000);
 
 const send = (ev) => {
   if (ev.type === "timing") { logTiming(ev.text); return; }
+  if (ev.type === "action" && currentTask && ev.text) { currentTask.did.push(String(ev.text).slice(0, 80)); if (currentTask.did.length > 20) currentTask.did.shift(); }
   // Replies in a corner card (user's choice), not in the island bubble.
   const style = settings?.answerStyle;
   if (ev.type === "done" && ev.text && !/\(free\)|\bfree\)$/.test(ev.text) && style && style.position !== "island") {
@@ -370,9 +430,29 @@ async function closeByName(name) {
   return `Closed ${n.replace(/^./, (c) => c.toUpperCase())}`;
 }
 
+/** "switch tab to Google": bring an already-open tab to the front (Chrome/Edge/Brave/Arc/Safari). Message or null. */
+async function switchToTab(query) {
+  const t0 = Date.now();
+  const list = await computer.uiHost.send("tabs").catch((e) => { logTiming(`  tabs: ${e.message}`); return []; });
+  const tabs = Array.isArray(list) ? list : list ? [list] : [];
+  const tab = pickTab(tabs, query);
+  logTiming(`  tab switch "${query}": ${tabs.length} tab(s) open, ${tab ? `picked "${String(tab.title).slice(0, 60)}" in ${tab.browser}` : "none matches"} (${Date.now() - t0} ms)`);
+  if (!tab) return null;
+  const ok = await computer.uiHost.send("selecttab", { browser: tab.browser, w: tab.w, t: tab.t, hwnd: tab.hwnd, title: tab.title }).catch((e) => { logTiming(`  selecttab: ${e.message}`); return false; });
+  if (!ok) return null;
+  lastTab = { label: tab.title, at: Date.now() };
+  return `Switched to the ${String(tab.title).slice(0, 40)} tab`;
+}
+async function tryTabSwitch(text) {
+  const q = tabSwitchTarget(text);
+  return q ? switchToTab(q) : null;
+}
+
 /** Things we can do instantly without Claude. Returns a message, or null. */
 async function tryInstant(text) {
   const t0 = Date.now();
+  const tabbed = await tryTabSwitch(text);
+  if (tabbed) return `${tabbed} (${secs(t0)}, free)`;
   // Lead-in words don't matter: "All right, uh, never mind, just clear my screen", "Okay, clear my screen" (both went to Claude).
   const tc = String(text).trim()
     .replace(/^(?:(?:hey|hi|ok|okay|alright|all right|right|uh+|um+|so|now|then|and|also|just|never ?mind|actually|great|cool|nice|yeah|yes|no|wait|oh|coast|claude?|claud)[\s,.!]+)+/i, "")
@@ -581,7 +661,7 @@ async function initVoice() {
       send({ type: "speaking", on });
       duckWhileTalking(on);
       // You started talking: get Claude ready now, so the answer comes faster.
-      if (on) { early.fired = false; early.partial = ""; clearTimeout(early.timer); }
+      if (on) { early.fired = false; early.partial = ""; clearTimeout(early.timer); steerer.reset(); }
       if (!running) warmGateway(); // open the connection now (start and end of speech): the first step skips ~0.2 s of handshake
       if (on && !running && settings.geminiFirst === false) { const c = getClient(); if (c) { agent.client = c; agent.prewarm(settings.model, settings.effort); } }
     });
@@ -618,7 +698,7 @@ async function onSound(a, top) {
 }
 
 async function runLocal(cmd) {
-  if (cmd.type === "stop") { running?.abort(); computer.stopAutoKeys(); return "Stopped"; }
+  if (cmd.type === "stop") { stopAll(); computer.stopAutoKeys(); return "Stopped"; }
   if (cmd.type === "appmedia") {
     try {
       const how = await computer.host.send("appmedia", { name: cmd.app, action: cmd.action });
@@ -731,19 +811,41 @@ function finishTraining() {
 const early = { fired: false, partial: "", timer: null, done: null };
 const EARLY_PAUSE_MS = 300;
 
+const steerer = new Steerer(); // three-word steering (see steer.js)
+
 function onPartial(text) {
   if (prompter) { prompterWin?.webContents.send("prompter", { type: "partial", text }); return; } // reading sentences: never start anything
-  if (settings.earlyStart === false || !listening || running || pendingAnswer || early.fired || training) return;
-  // Words that stayed the same in two updates in a row are settled (the last word may still be half-heard).
-  const prev = early.partial.split(/\s+/), cur = text.split(/\s+/);
-  let n = 0;
-  while (n < prev.length && n < cur.length && prev[n] && prev[n] === cur[n]) n++;
+  if (settings.earlyStart === false || !listening || pendingAnswer || training) return;
+  const settled = steerer.feed(text);
   early.partial = text;
-  const settled = cur.slice(0, n).join(" ");
-  if (n >= 2 && n < cur.length) tryEarly(settled, text).catch((e) => logTiming(`  early start failed: ${e.message}`));
+  // This sentence already started a task: about every 3 new words, send it the sentence so far.
+  if (early.fired) {
+    if (early.done?.kind === "claude") {
+      steerNow(settled, false);
+      clearTimeout(early.timer);
+      early.timer = setTimeout(() => steerNow(wordsOf(text), true), EARLY_PAUSE_MS); // a pause: the last few words count too
+    }
+    return;
+  }
+  if (running) return; // a task that this sentence didn't start: its words are handled when the sentence ends
+  // Not started yet: ask "is this a task?" every ~3 settled words, or as soon as a destination shows up ("open YouTube").
+  const s = settled.join(" ");
+  if (settled.length >= 2 && settled.length < wordsOf(text).length && steerer.dueStart(settled, hasDestination(s, (n) => resolveTarget(n, apps)?.kind === "app")))
+    tryEarly(s, text).catch((e) => logTiming(`  early start failed: ${e.message}`));
   // No new words for a moment = a pause: everything heard so far is settled.
   clearTimeout(early.timer);
   early.timer = setTimeout(() => tryEarly(text, text).catch((e) => logTiming(`  early start failed: ${e.message}`)), EARLY_PAUSE_MS);
+}
+
+/** Send the sentence so far into the task it started (replaces the previous partial). */
+function steerNow(words, flush) {
+  if (!early.fired || early.done?.kind !== "claude" || !steerer.dueSteer(words, flush)) return;
+  const t = words.join(" ").replace(/[\s,]+$/, "");
+  if (!sameSentence(t, early.done.text)) return; // the live words changed beyond recognition: wait for the final text
+  steerer.markSent(words);
+  agent.setSteer(steerNote(t, false));
+  early.done.steered = t;
+  logTiming(`  steering (still talking, ${words.length} words): "${t}"`);
 }
 
 const DANGLING = /\b(?:my|the|a|an|to|and|or|for|of|on|in|at|with|up|then|some|your|this|that|is|me|it's|from|about|by|into|so|but|like)$/i;
@@ -753,6 +855,8 @@ async function tryEarly(text, partialNow) {
   const t = text.replace(/[\s,]+$/, "").trim();
   const words = t.split(/\s+/).length;
   if (words < 2 || !startsLikeCommand(t)) return;
+  // Commands start early in the sentence: a long stream of words is a video, a podcast or someone talking.
+  if (words > 18) return;
   // "Claude, close…" may be the start of "Claude, close yourself": wait for the whole sentence.
   if (/^(?:(?:hey|ok|okay)[, ]+)?claude(?: agent)?[,.! ]+(?:please )?(?:close|quit|exit|shut|turn)\b/i.test(t)) return;
   const steps = splitSteps(t);
@@ -770,7 +874,9 @@ async function tryEarly(text, partialNow) {
     return;
   }
   // A real task: needs a few words so we know what it is, and must not stop mid-phrase ("open up my…").
-  if (words < 4 || DANGLING.test(t.replace(/[.?!]+$/, ""))) return;
+  // "Can you open…" / "please find me…": hold it until the destination comes ("open YouTube and" is enough).
+  const dest = hasDestination(t, (n) => resolveTarget(n, apps)?.kind === "app");
+  if ((words < 4 && !dest) || DANGLING.test(t.replace(/[.?!]+$/, "")) || isLeadIn(t) || isHalfRequest(t)) return;
   // With the router: only start early for real tasks (click/big); websites wait for the full sentence (fast anyway).
   const rt = settings.useRouter !== false ? await getRouter()?.route(t) : null;
   if (rt) lastRoute = { ...rt, at: Date.now() };
@@ -782,6 +888,7 @@ async function tryEarly(text, partialNow) {
   }
   early.fired = true;
   early.done = { text: t, at: Date.now(), kind: "claude" };
+  steerer.markSent(wordsOf(t)); // steering counts new words from here
   burstUntil = Date.now() + 20000;
   const context = (burstDone.length ? `\n\n(Just before this, already done: ${burstDone.join("; ")}.)` : "") +
     "\n\n(Heard by the always-on microphone while the user is STILL TALKING: start on what is already clear. The rest of what they say will arrive as added instructions.)";
@@ -818,6 +925,7 @@ async function checkedOpen(name) {
     if (home !== name.replace(/\/$/, "") && (await linkWorks(home))) name = home;
     else return `NOT opened: ${name} doesn't load (the address is wrong or the site is down). Choose a different option and open ITS official site with open_app. Never type addresses into the browser yourself.`;
   }
+  currentTask?.opened.add(String(name).trim().toLowerCase()); // a paused task, when resumed, doesn't open it again
   return (await openByName(name, { sameTab: true })) ?? `No app or website called "${name}" was found.`;
 }
 
@@ -879,6 +987,25 @@ async function thinkFirst(text) {
   return { ...p, url: final, summary: box?.url ? box.summary : "", filled: box?.url ? box.filled : "" };
 }
 
+/**
+ * wait_for / wait_gone for both agents: Windows' (or the Mac's) list of buttons and text, checked every ~0.35 s
+ * on this PC, or the live view's pictures when the app lists nothing. No model turns while waiting.
+ * coords: "shot" = Claude's screenshot pixels, "k" = Gemini's 0-1000.
+ */
+async function waitUi(mode, text, seconds, signal, coords = "shot") {
+  const timeoutMs = waitMs(seconds);
+  const r = await waitUntil(mode, text, {
+    timeoutMs, signal,
+    find: (q) => Promise.race([computer.findUi(q, 20, { text: true }), new Promise((_, no) => setTimeout(() => no(new Error("too slow")), Math.min(3000, timeoutMs)))]),
+    screenChange: (ms) => computer.screenChange(ms, signal),
+  }).catch((e) => { if (e?.stopped) throw new StoppedError(); throw e; });
+  const pos = (m) => coords === "k" && computer.fit
+    ? `[${Math.round((m.x / computer.fit.outW) * 1000)}, ${Math.round((m.y / computer.fit.outH) * 1000)}] (0-1000)`
+    : `[${m.x}, ${m.y}]`;
+  logTiming(`  ${mode === "appear" ? "wait_for" : "wait_gone"} "${String(text).slice(0, 60)}": ${r.ok === true ? "yes" : r.ok === null ? "couldn't tell" : "timed out"} via ${r.how} in ${(r.ms / 1000).toFixed(1)} s${r.match && r.ok ? ` (${r.match.type} "${String(r.match.name).slice(0, 40)}")` : ""}`);
+  return describeWait(mode, text, r, pos);
+}
+
 let geminiAgent = null;
 let lastRoute = { route: "", p: 0, at: 0 }; // the router's last answer (a sure command must not be ignored by Gemini)
 function getGeminiAgent() {
@@ -895,10 +1022,66 @@ function getGeminiAgent() {
       signal?.addEventListener("abort", () => { pendingAnswer = null; reject(new StoppedError()); }, { once: true });
     }),
     takePending: () => agent.takePending(),
+    waitUi,
     // Let clicks pass through our bar while Gemini uses the mouse.
     mouse: async (fn) => { actionActive = true; applyMouse(); try { return await fn(); } finally { actionActive = false; applyMouse(); } },
   });
   return geminiAgent;
+}
+
+// "Use my subscription" (Settings > Engine): big tasks through the user's own Claude Code / Codex CLI.
+let cliEngine = null, cliAgent = null;
+const cliKind = () => (isCliEngine(settings?.engine) ? settings.engine : null);
+/** Start (or stop) the warm CLI process to match the setting. Called at start and when Settings change. */
+function applyEngine() {
+  const kind = cliKind();
+  const model = String(settings.cliModel?.[kind] ?? (kind === "claude" ? "sonnet" : "")); // Sonnet: fast and sharp at clicking (~1.3 s a step)
+  if (cliEngine && (cliEngine.kind !== kind || cliEngine.model !== model)) { cliEngine.stop(); cliEngine = null; }
+  if (!kind) return;
+  if (!cliEngine) {
+    cliEngine = new CliEngine(kind, { model, effort: "low", mac: process.platform === "darwin", onLog: logTiming });
+    logTiming(`engine: ${cliEngine.label} (your ${cliEngine.info.plan})${model ? `, model ${model}` : ""}`);
+    checkCli(kind).then((st) => {
+      cliEngine && (cliEngine.status = st);
+      logTiming(`  ${st.label}: ${st.installed ? `found ${st.version || ""}` : "not installed"}${st.installed ? `, ${st.loggedIn ? "logged in" : "NOT logged in"}` : ""}`);
+      if (st.loggedIn && cliEngine?.kind === kind) cliEngine.prewarm();
+    }).catch((e) => logTiming(`  engine check failed: ${e.message}`));
+  }
+  if (cliAgent) cliAgent.setEngine(cliEngine);
+}
+// Mac: without Accessibility, clicks and keys silently do nothing; without Screen Recording, screenshots show only
+// the wallpaper. Say so plainly and open the right System Settings page (at start and, at most every 10 min, on a task).
+let macPermsAskedAt = 0;
+function checkMacPermissions(reason = "start") {
+  if (process.platform !== "darwin") return true;
+  let ax = true, scr = "granted";
+  try { ax = systemPreferences.isTrustedAccessibilityClient(false); } catch {}
+  try { scr = systemPreferences.getMediaAccessStatus("screen"); } catch {}
+  const missing = [!ax && "Accessibility", scr !== "granted" && "Screen Recording"].filter(Boolean);
+  if (!missing.length) return true;
+  logTiming(`Mac permissions missing (${reason}): ${missing.join(", ")} (screen: ${scr})`);
+  if (Date.now() - macPermsAskedAt < 10 * 60 * 1000) return false;
+  macPermsAskedAt = Date.now();
+  const what = missing.join(" and ");
+  send({ type: "error", message: `Coast needs ${what} permission on this Mac. System Settings > Privacy & Security > ${missing[0]}: turn on Coast Agent, then quit and reopen Coast.` });
+  const pane = !ax ? "Privacy_Accessibility" : "Privacy_ScreenCapture";
+  dialog.showMessageBox({
+    type: "warning", buttons: [`Open ${missing[0]} settings`, "Later"], defaultId: 0, cancelId: 1,
+    message: `Coast Agent needs ${what} permission`,
+    detail: `${!ax ? "Accessibility lets Coast click and type for you. " : ""}${scr !== "granted" ? "Screen Recording lets Coast see the screen (without it, it only sees the wallpaper). " : ""}\n\nIn System Settings > Privacy & Security > ${missing.join(" / ")}, turn on "Coast Agent" (press + and choose it from Applications if it isn't listed). Then quit Coast and open it again.`,
+  }).then(({ response }) => {
+    if (response !== 0) return;
+    if (!ax) { try { systemPreferences.isTrustedAccessibilityClient(true); } catch {} } // also adds Coast to the list
+    shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`).catch(() => {});
+  }).catch(() => {});
+  return false;
+}
+
+function getCliAgent() {
+  const g = getGeminiAgent(); // same io (screen, open, media, ask, pending words, mouse pass-through)
+  cliAgent ??= new CliAgent(g.io, cliEngine);
+  if (cliAgent.engine !== cliEngine) cliAgent.setEngine(cliEngine);
+  return cliAgent;
 }
 
 /** What quickAction may do: list the buttons on screen, press keys, click (screenshot coordinates). */
@@ -970,6 +1153,31 @@ function isHalfRequest(text) {
     || /\b(?:i want to|i'd like to|can you|could you|please|and then|and|a|an|the|for|to|in|with)$/.test(t) && /\b(?:find|book|show|open|get|search|hotel|want|like|can you|could you)\b/.test(t);
 }
 
+/** "What does this mean?" while pointing at something: explain what's under the real mouse pointer (Haiku, answer card). */
+async function answerPointer(text, ms) {
+  const c = getClient();
+  if (!c) return false;
+  send({ type: "heard", text, accepted: true, via: "pointer question", ms });
+  send({ type: "voice-local", text, result: "🔎 Looking under the pointer…" });
+  try {
+    const r = await explainPointer(text, {
+      cursor: () => computer.cursorReal(),
+      uiAt: (x, y) => computer.uiAt(x, y),
+      crop: (x, y) => computer.cropAround(x, y),
+      ask: (params) => c.messages.create(params, { timeout: 15000, maxRetries: 1 }),
+    }, { model: FAST_MODEL });
+    const cost = costOf(r.usage, FAST_MODEL);
+    addSpend(cost);
+    logTiming(`heard "${text}" -> pointer question at ${r.point.x},${r.point.y}: ${r.el?.type || "?"} "${String(r.el?.name || "").slice(0, 50)}"${r.el?.app ? ` in ${r.el.app}` : ""} | look ${r.ms.look} ms, Haiku ${r.ms.model} ms, $${cost.toFixed(4)}`);
+    burstUntil = Date.now() + 20000;
+    send({ type: "done", text: r.text });
+  } catch (e) {
+    logTiming(`  pointer question failed: ${e.message}`);
+    send({ type: "error", message: `Couldn't look under the pointer: ${e.message.slice(0, 80)}` });
+  }
+  return true;
+}
+
 async function onHeard(text, ms) {
   if (prompter) { prompterWin?.webContents.send("prompter", { type: "partial", text }); return; } // reading sentences: don't act on them
   // "Hey Claude, quit": stop whatever is running and close the app.
@@ -994,9 +1202,19 @@ async function onHeard(text, ms) {
       agent.addInstruction("(Dictation: type only what the user dictated in this sentence into the right text field, then finish. What they say next is typed automatically — don't wait for it, don't send.)");
     }
     logTiming(`heard "${text}" (speech-to-text ${ms} ms) | early start used "${e.text}" | rest: "${rest}"`);
+    const restNew = rest && !isFiller(rest.replace(/[.?!]/g, ""));
+    if (e.kind === "claude" && (restNew || e.steered)) for (let i = 0; i < 20 && !running; i++) await new Promise((r) => setTimeout(r, 50)); // task is starting
+    // Three-word steering: the final sentence replaces the partial words the task got (it is the same sentence that
+    // started the task, so no "is this for me?" check). A "stop" / "scratch that" in it still goes the normal way.
+    if (e.kind === "claude" && running && (restNew || e.steered) && !splitCancel(rest).cancel && !controlPhrase(rest)) {
+      agent.setSteer(steerNote(text, true)); lastAddedAt = Date.now(); burstUntil = Date.now() + 20000;
+      if (currentTask) currentTask.said = cleanHeard(stripWakeWord(text) ?? text); // if it gets paused, it resumes with the whole sentence
+      send({ type: "heard", text, accepted: true, via: "full sentence → task", ms });
+      logTiming(`  steering: final sentence replaces the partial words${e.steered ? ` (last sent while talking: "${e.steered}")` : ""}`);
+      return;
+    }
     // Nothing new, or just "more / a bit / please" after an instant command: it's already done.
-    if (!rest || isFiller(rest.replace(/[.?!]/g, "")) || (e.kind === "instant" && /^(?:(?:a|bit|little|more|please|now|thanks|thank|you|then|and|so)\b[\s,.!?]*)+$/i.test(rest))) return;
-    if (e.kind === "claude") for (let i = 0; i < 20 && !running; i++) await new Promise((r) => setTimeout(r, 50)); // task is starting
+    if (!restNew || (e.kind === "instant" && /^(?:(?:a|bit|little|more|please|now|thanks|thank|you|then|and|so)\b[\s,.!?]*)+$/i.test(rest))) return;
     if (!running) wakeUntil = Date.now() + 10000; // the rest is a follow-up to the instant command
     text = rest;
   }
@@ -1035,14 +1253,38 @@ async function onHeard(text, ms) {
     const r = pendingAnswer; pendingAnswer = null; r(text);
     return;
   }
+  // "Don't do the previous task": forget the most recently paused task (the running one carries on).
+  const ctl = controlPhrase(text);
+  if (ctl?.kind === "drop-previous" && taskStack.size) {
+    const t = taskStack.pop();
+    send({ type: "heard", text, accepted: true, via: "task stack", ms });
+    send({ type: "voice-local", text, result: `Won't go back to: ${t.said.slice(0, 50)}`, keepTask: !!running });
+    logTiming(`heard "${text}" -> task stack: dropped paused task "${t.said.slice(0, 80)}" (${taskStack.size} left)`);
+    return;
+  }
+  // Mac (cloud hearing): a video or podcast on the speakers gets transcribed too. Long talk with no wake word and
+  // no command at the start is ignored (a 16 s YouTube monologue once ran as a task).
+  if (process.platform === "darwin" && settings.stt === "cloud" && stripWakeWord(text) === null && isBackgroundMonologue(text)) {
+    send({ type: "heard", text, accepted: false, via: "speakers? (long talk, no command)", ms });
+    logTiming(`heard "${text.slice(0, 120)}${text.length > 120 ? "…" : ""}" -> ignored: long talk with no wake word or command (probably a video on the speakers)`);
+    return;
+  }
   // While working, only listen for "stop".
   if (running) {
-    // "stop" / "never mind" / "nvm, close it": stop now, then do the rest.
+    // "Scratch that": drop the running task and go back to the paused one ("scratch that, open Paint": do that first).
+    if (ctl?.kind === "scratch" && !dictation.on) {
+      send({ type: "heard", text, accepted: true, via: "scratch that", ms });
+      const next = ctl.rest ? { text: ctl.rest, context: "" } : null;
+      logTiming(`heard "${text}" -> task stack: dropping the running task${next ? `, then "${next.text}"` : ""}${taskStack.size ? ", then back to the paused one" : ""}`);
+      switchTask("scratch", next);
+      return;
+    }
+    // "stop" / "never mind" / "nvm, close it": stop now (and forget paused tasks), then do the rest.
     const { cancel, rest } = splitCancel(text);
     if (cancel) {
       send({ type: "heard", text, accepted: true, via: "stop", ms });
       computer.stopAutoKeys();
-      running.abort();
+      stopAll();
       for (let i = 0; i < 50 && running; i++) await new Promise((r) => setTimeout(r, 100));
       if (rest) return onHeard(rest, 0);
       return;
@@ -1054,14 +1296,27 @@ async function onHeard(text, ms) {
       if (r) send({ type: "voice-local", text, result: r, keepTask: true });
       return;
     }
-    // Chatter while Claude works ("Yeah.", talking to someone): don't add it to the task.
+    // Chatter while Claude works ("Yeah.", talking to someone, a video playing): don't add it to the task.
     if (isFiller(text)) { send({ type: "heard", text, accepted: false, via: "busy", ms }); return; }
+    if (isMonologue(text, { addressed: stripWakeWord(text) !== null })) {
+      send({ type: "heard", text, accepted: false, via: "sounds like a video / someone talking", ms });
+      logTiming(`  long speech that never asks Coast anything (${wordsOf(text).length} words) while busy -> not added`);
+      return;
+    }
     const rtBusy = settings.useRouter !== false ? await getRouter()?.route(text, recent) : null;
     // Pieces of one sentence ("it's March thirty" / "to a" / "second"): right after the last added piece, keep it.
     const pieceOfSentence = Date.now() - (lastAddedAt || 0) < 6000 && text.split(/\s+/).length <= 5;
     if (rtBusy?.route === "not_for_me" && rtBusy.p >= 0.7 && !pieceOfSentence) {
       logTiming(`  router: not for me (${Math.round(rtBusy.p * 100)}%) while busy -> not added`);
       send({ type: "heard", text, accepted: false, via: "router: not for me", ms });
+      return;
+    }
+    // A different, clear command ("open Calculator and add 5 and 7" while it's drawing): pause this task, do that, come back.
+    if (settings.taskStack !== false && currentTask && isNewTask(text, rtBusy, { sinceStartMs: Date.now() - currentTask.startedAt, sinceAddedMs: Date.now() - (lastAddedAt || 0) })) {
+      const said = cleanHeard(stripWakeWord(text) ?? text);
+      send({ type: "heard", text, accepted: true, via: "new task (pausing the current one)", ms });
+      logTiming(`  task stack: new task "${said}" (router ${rtBusy ? `${rtBusy.route} ${Math.round(rtBusy.p * 100)}%` : "off"}) -> pausing "${currentTask.said.slice(0, 80)}"`);
+      switchTask("pause", { text: said, context: "" });
       return;
     }
     // Said right after a command ("…, go to chatgpt, and ask it to…"): add it to the running task.
@@ -1125,6 +1380,26 @@ async function onHeard(text, ms) {
     send({ type: "heard", text, accepted: true, via: "listening…", ms });
     logTiming(`heard "${text}" -> wake word, listening for the command`);
     return;
+  }
+  // A long stream of words that never speaks to Coast (a YouTube narrator, a podcast, a TV): not a command.
+  if (isMonologue(text, { addressed: stripWakeWord(text) !== null })) {
+    rememberAside(text);
+    send({ type: "heard", text, accepted: false, via: "sounds like a video / someone talking", ms });
+    logTiming(`heard "${text.slice(0, 120)}…" (${wordsOf(text).length} words) -> ignore (long speech that never asks Coast anything)`);
+    return;
+  }
+  // "What does this mean?" / "what's this button?": about what's under the mouse pointer right now.
+  if (settings.usePointer !== false && isPointerQuestion(stripWakeWord(text) ?? text) && (await answerPointer(text, ms))) return;
+  // "switch tab to Google": bring the open tab forward before the router can send it to the web shortcut (a NEW google.com).
+  if (tabSwitchTarget(text)) {
+    const r = await tryTabSwitch(text).catch(() => null);
+    if (r) {
+      burstDone.push(r); burstUntil = Date.now() + 20000;
+      send({ type: "heard", text, accepted: true, via: "tab switch", ms });
+      send({ type: "voice-local", text, result: r });
+      logTiming(`heard "${text}" -> ${r}`);
+      return;
+    }
   }
   const rt = settings.useRouter !== false ? await getRouter()?.route(text, recent) : null;
   if (rt) lastRoute = { ...rt, at: Date.now() };
@@ -1271,6 +1546,8 @@ app.whenReady().then(async () => {
   host.onLog = (m) => logTiming(m);
   computer.uiHost.onLog = (m) => logTiming(`(buttons helper) ${m}`);
   computer.init().then(loadApps).catch((e) => send({ type: "error", message: e.message }));
+  if (process.platform === "darwin") setTimeout(() => checkMacPermissions("start"), 3000);
+  if (cliKind()) applyEngine(); // my subscription: start the CLI now so the first task doesn't wait for it
   setInterval(loadApps, 10 * 60 * 1000);
 
   // While Claude uses the mouse, let clicks pass through our bar.
@@ -1303,6 +1580,7 @@ app.whenReady().then(async () => {
       catch (e) { return `Couldn't control ${app}: ${e.message}`; }
     },
     draw,
+    waitUi,
     lookThroughCamera,
     setPref: async (name, input) => {
       if (name === "set_answer_style") {
@@ -1363,7 +1641,7 @@ app.whenReady().then(async () => {
 
   globalShortcut.register("Control+Alt+Space", () => showAndFocus());
   globalShortcut.register("Control+Alt+V", () => send({ type: "toggle-mic" }));
-  globalShortcut.register("Control+Alt+X", () => running?.abort());
+  globalShortcut.register("Control+Alt+X", () => stopAll());
 
   app.on("second-instance", showAndFocus);
 });
@@ -1382,6 +1660,7 @@ app.on("before-quit", (e) => {
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   running?.abort();
+  cliEngine?.stop();
   host?.stop();
   computer?.live?.stop();
   computer?.live?.host?.stop();
@@ -1393,6 +1672,9 @@ app.on("window-all-closed", () => app.quit());
 ipcMain.handle("run", async (_e, textIn) => {
   let text = String(textIn);
   if (running) return { error: "Already working on something. Press Stop first." };
+  awaitingNext = 0; // a paused task's replacement (or anything else) is starting
+  const resuming = pendingResume && text.includes("(Resuming a paused task") ? pendingResume : null;
+  pendingResume = null;
 
   // Long requests are done step by step: instant steps right away (free),
   // and Claude takes over from the first step that needs thinking.
@@ -1407,6 +1689,7 @@ ipcMain.handle("run", async (_e, textIn) => {
   }
   if (!steps.length) {
     send({ type: "done", text: doneSteps.join(" · ") });
+    scheduleResume();
     return { text: doneSteps.join(" · "), cost: 0 };
   }
   if (doneSteps.length) {
@@ -1414,7 +1697,7 @@ ipcMain.handle("run", async (_e, textIn) => {
   }
 
   text += asidesNote(text);
-  if (isDictationStart(String(text).split(/\n\n\(/)[0])) {
+  if (!resuming && isDictationStart(String(text).split(/\n\n\(/)[0])) {
     startDictation();
     text += "\n\n(Dictation: put the cursor in the right text field and type only what the user has dictated so far (e.g. the greeting), then finish right away. Everything they say next is typed automatically by the app — don't wait for it, don't send.)";
   }
@@ -1424,10 +1707,16 @@ ipcMain.handle("run", async (_e, textIn) => {
   // Gemini first (Ori 2026-12-26), Claude (Haiku -> Sonnet for a few steps) when it hands over.
   // Camera and drawing on the screen are Claude-only tools: Gemini always handed those over (~1.5 s lost) and said "I can't".
   const claudeOnly = needsClaudeTools(String(text).split(/\n\n\(/)[0]);
-  const geminiFirst = !!gk && settings.geminiFirst !== false && (settings.model ?? "auto") === "auto" && !startSmart && !claudeOnly;
-  if (!c && !geminiFirst) return { error: "Add your Vercel AI Gateway key in Settings first." };
+  // My subscription: the whole task loop runs on the user's Claude Code / Codex (camera/drawing tasks still need the paid Claude, if there's a key).
+  const useCli = !!cliKind() && !(claudeOnly && c);
+  if (useCli && !cliEngine) applyEngine();
+  const geminiFirst = !useCli && !!gk && settings.geminiFirst !== false && (settings.model ?? "auto") === "auto" && !startSmart && !claudeOnly;
+  if (!c && !geminiFirst && !useCli) { scheduleResume(); return { error: "Add your Vercel AI Gateway key in Settings first." }; }
   agent.client = c;
+  checkMacPermissions("task");
   running = new AbortController();
+  const task = currentTask = { said: String(text).split(/\n\n\(/)[0].trim(), did: [], opened: new Set(resuming?.opened ?? []), startedAt: Date.now() };
+  const opened = [...task.opened];
   lastAddedAt = Date.now(); // the next few words right after starting are usually the rest of the sentence
   computer.live?.setFps(FPS_BUSY); // working: more frames = shorter waits
   // Hand the keyboard back to whatever window the user was in.
@@ -1435,7 +1724,7 @@ ipcMain.handle("run", async (_e, textIn) => {
   try {
     var costBefore = agent.totalCost;
     // Think first: "5 star hotel in Italy, book it" -> open that hotel's own booking page now (no Google, no calendar hunting).
-    const plan = c ? await thinkFirst(String(text)).catch((e) => { if (e instanceof StoppedError) throw e; logTiming(`  plan failed: ${e.message}`); return null; }) : null;
+    const plan = c && !useCli && !(resuming && resuming.opened.size) ? await thinkFirst(String(text)).catch((e) => { if (e instanceof StoppedError) throw e; logTiming(`  plan failed: ${e.message}`); return null; }) : null;
     // "Find me a hotel in Paris" = open the hotel's page and stop. Rooms, rates, carts and booking only when asked for (Ori 2026-12-28).
     const said0 = String(text).split(/\n\n\(/)[0];
     const wantsMore = /\b(?:book|booking|reserve|reservation|rooms?|suites?|rates?|availability|available|prices?|cost|how much|check[- ]?in|check[- ]?out|dates?|nights?|tonight|tomorrow|weekend|guests?|people|adults?|cart|buy|order|pay)\b/i.test(said0);
@@ -1445,11 +1734,34 @@ ipcMain.handle("run", async (_e, textIn) => {
       return { text: `Opened ${plan.pick}`, cost: agent.totalCost - costBefore };
     }
     if (plan) text += `\n\n(Already opened for this task: ${plan.pick} — ${plan.url}. It is on screen now: continue on that page (dates/guests may already be filled in from the address). Don't search Google or open other sites unless this page is wrong.${plan.summary ? ` The app's background browser already researched it: ${plan.summary}.` : ""}${plan.filled ? ` Still to do on this page: ${plan.filled}` : ""})`;
+    if (useCli) {
+      const said = String(text).split(/\n\n\(/)[0];
+      const mustAct = stripWakeWord(said) !== null || (Date.now() - lastRoute.at < 8000 && lastRoute.route !== "not_for_me" && lastRoute.p >= 0.7)
+        || !/Heard by the always-on microphone/.test(String(text));
+      let g;
+      try {
+        g = await getCliAgent().run(String(text), { signal: running.signal, StoppedError, mustAct });
+      } catch (e) {
+        if (e instanceof StoppedError || running?.signal.aborted) throw e;
+        const msg = cliProblemText(cliKind(), e);
+        logTiming(`  ${cliEngine?.label ?? "CLI"} can't run the task: ${e.message}`);
+        send({ type: "error", message: msg });
+        return { error: msg };
+      }
+      if (g.ignored) { lastRunIgnored = true; rememberAside(text); logTiming(`  ${cliEngine.label}: not for me, ignored (kept as background for the next task)`); return { text: "", ignored: true, cost: 0 }; }
+      if (g.handoff) {
+        logTiming(`  ${cliEngine.label} stopped: ${g.handoff.reason}`);
+        const msg = `I got stuck (${g.handoff.reason}).`;
+        send({ type: "done", text: msg });
+        return { text: msg, cost: 0 };
+      }
+      return g;
+    }
     if (geminiFirst) {
       const said = String(text).split(/\n\n\(/)[0];
       const mustAct = stripWakeWord(said) !== null || (Date.now() - lastRoute.at < 8000 && lastRoute.route !== "not_for_me" && lastRoute.p >= 0.7)
         || !/Heard by the always-on microphone/.test(String(text)); // typed tasks are always meant
-      const g = await getGeminiAgent().run(String(text), { gatewayKey: gk, signal: running.signal, StoppedError, mustAct });
+      const g = await getGeminiAgent().run(String(text), { gatewayKey: gk, signal: running.signal, StoppedError, mustAct, opened });
       addSpend(g.cost, "gemini");
       logTiming(`  Gemini task cost $${g.cost.toFixed(4)}${g.handoff ? ` -> Claude takes over (${g.handoff.reason})` : ""}`);
       if (g.ignored) { lastRunIgnored = true; rememberAside(text); logTiming("  Gemini: not for me, ignored (kept as background for the next task)"); return { text: "", ignored: true, cost: g.cost }; }
@@ -1466,10 +1778,25 @@ ipcMain.handle("run", async (_e, textIn) => {
       effort: settings.effort,
       maxSteps: settings.maxSteps,
       signal: running.signal,
+      opened: [...task.opened],
+      freshLook: !!resuming,
     });
     if (result?.ignored) { lastRunIgnored = true; rememberAside(text); logTiming("  Claude: not for me, ignored (kept as background for the next task)"); }
     return result;
   } catch (e) {
+    // Paused for another command, or dropped with "scratch that": not a stop.
+    if (switching?.task === task && (e instanceof StoppedError || running?.signal.aborted)) {
+      const sw = switching; switching = null;
+      if (sw.kind === "pause") {
+        task.pausedFor = sw.next?.text || "";
+        taskStack.push(task);
+        send({ type: "action", text: `⏸ Paused: ${task.said.slice(0, 60)}` });
+        logTiming(`  task stack: paused "${task.said.slice(0, 80)}" (${taskStack.size} paused)`);
+      } else send({ type: "action", text: "Dropped that task" });
+      if (sw.next) { awaitingNext = Date.now(); send({ type: "voice-command", text: sw.next.text, context: "" }); } // the island starts it as soon as this one has ended
+      task.switched = true;
+      return { paused: true };
+    }
     if (e instanceof StoppedError || running?.signal.aborted) {
       send({ type: "done", text: "Stopped." });
       return { stopped: true };
@@ -1490,9 +1817,13 @@ ipcMain.handle("run", async (_e, textIn) => {
     if (!lastRunIgnored) burstUntil = Date.now() + 20000; // keep listening for follow-ups ("yes, count it", "now do B")
     lastRunIgnored = false;
     running = null;
+    if (currentTask === task) currentTask = null;
+    agent.setSteer?.(null);
     pendingAnswer = null;
     actionActive = false;
     applyMouse();
+    // Done (or failed): back to a paused task, if any. Paused just now: the new task's own end resumes it (9 s = safety net).
+    scheduleResume(task.switched && awaitingNext ? 9000 : 400);
   }
 });
 
@@ -1506,7 +1837,7 @@ function friendlyError(e) {
 }
 
 ipcMain.handle("stop", () => {
-  running?.abort();
+  stopAll();
   return true;
 });
 
@@ -1697,6 +2028,7 @@ ipcMain.handle("get-settings", () => ({
   haikuCheck: settings.haikuCheck,
   showHeard: settings.showHeard,
   earlyStart: settings.earlyStart !== false,
+  usePointer: settings.usePointer !== false,
   voiceTrained: !!settings.voiceProfile,
   trainOffered: !!settings.trainOffered,
   onboarded: !!settings.onboarded,
@@ -1717,11 +2049,25 @@ ipcMain.handle("get-settings", () => ({
   packaged: app.isPackaged,
   hasSqwishKey: !!vault?.decrypt(settings.sqwishKeyEnc),
   geminiFirst: settings.geminiFirst !== false,
+  engine: cliKind() ?? "pay",
+  cliModel: settings.cliModel ?? {},
   personalVoice: settings.personalVoice === true,
   geminiClicks: settings.geminiClicks !== false,
   useRouter: settings.useRouter !== false,
   models: Object.entries(MODELS).map(([id, m]) => ({ id, label: m.label })),
 }));
+
+// Settings > Engine: is Claude Code / Codex installed and logged in? (no secrets: just yes/no and a message)
+ipcMain.handle("cli-status", async (_e, kind) => {
+  if (!isCliEngine(kind)) return null;
+  const st = await checkCli(kind).catch((e) => ({ kind, installed: false, loggedIn: false, message: e.message }));
+  if (cliEngine?.kind === kind) { cliEngine.status = st; if (st.loggedIn) cliEngine.prewarm(); }
+  return st;
+});
+// Opens the CLI's own login in a terminal window: Coast never handles the password or tokens.
+ipcMain.handle("cli-login", async (_e, kind) => {
+  try { await openLogin(kind); return { ok: true }; } catch (e) { return { error: e.message }; }
+});
 
 ipcMain.handle("save-settings", (e, s) => {
   if (settingsWin && e.sender === settingsWin.webContents) setTimeout(() => send({ type: "settings-changed", sensitivity: settings.sensitivity, micDevice: settings.micDevice, speak: settings.speak, showHeard: settings.showHeard, allowTyping: !!settings.allowTyping }), 50);
@@ -1735,13 +2081,19 @@ ipcMain.handle("save-settings", (e, s) => {
   }
   if (s.model in MODELS) settings.model = s.model;
   if (["low", "medium", "high", "xhigh"].includes(s.effort)) settings.effort = s.effort;
-  for (const k of ["speak", "listen", "haikuCheck", "showHeard", "liveView", "earlyStart", "liveWords", "duckMusic", "allowTyping"]) if (typeof s[k] === "boolean") settings[k] = s[k];
+  for (const k of ["speak", "listen", "haikuCheck", "showHeard", "liveView", "earlyStart", "usePointer", "liveWords", "duckMusic", "allowTyping"]) if (typeof s[k] === "boolean") settings[k] = s[k];
   if (typeof s.liveView === "boolean" && computer?.live) { if (s.liveView) computer.live.start(); else computer.live.stop(); }
   if (typeof s.sensitivity === "number" && s.sensitivity >= 0.5 && s.sensitivity <= 3) settings.sensitivity = s.sensitivity;
   if (typeof s.micDevice === "string") settings.micDevice = s.micDevice;
   if (["local", "cloud"].includes(s.stt)) settings.stt = s.stt;
   if (typeof s.geminiClicks === "boolean") settings.geminiClicks = s.geminiClicks;
   if (typeof s.geminiFirst === "boolean") settings.geminiFirst = s.geminiFirst;
+  if (s.engine === "pay" || isCliEngine(s.engine)) settings.engine = s.engine;
+  if (s.cliModel && typeof s.cliModel === "object") {
+    settings.cliModel = { ...(settings.cliModel ?? {}) };
+    for (const k of Object.keys(CLI_ENGINES)) if (typeof s.cliModel[k] === "string") settings.cliModel[k] = s.cliModel[k].trim().replace(/[^\w.:\-\[\]]/g, "").slice(0, 60);
+  }
+  applyEngine();
   if (typeof s.personalVoice === "boolean" && s.personalVoice !== (settings.personalVoice === true)) {
     settings.personalVoice = s.personalVoice;
     voice?.engine?.reloadAsr(s.personalVoice).then((on) => logTiming(`voice model: ${on ? "personal" : "standard Parakeet"}`)).catch(() => {});

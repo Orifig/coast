@@ -112,10 +112,27 @@
             <option value="xhigh">Extra high: hardest tasks</option>
           </select>
         </label>
+        <label>Engine for big tasks
+          <select id="engine">
+            <option value="pay">Pay per use (current)</option>
+            <option value="claude">My Claude subscription (Claude Code)</option>
+            <option value="codex">My ChatGPT subscription (Codex)</option>
+          </select>
+        </label>
+        <div id="engineBox" class="hidden">
+          <div id="engineStatus" class="muted">Checking…</div>
+          <label>Model (optional) <input id="cliModel" type="text" placeholder="Empty = the CLI's own default (e.g. sonnet, opus, haiku)"></label>
+          <div class="row">
+            <button id="engineLogin" type="button">Log in</button>
+            <button id="engineCheck" type="button">Check again</button>
+          </div>
+          <span class="muted">Big tasks then run on your own plan through the program on this computer (no charge here; your plan's limits apply). Hearing, the router and quick commands stay the same.</span>
+        </div>
         <label class="check"><input id="geminiFirst" type="checkbox"> Gemini does tasks first, Claude takes over when it's stuck (cheapest)</label>
         <label class="check"><input id="geminiClicks" type="checkbox"> Gemini for quick clicks (about 0.8 s instead of a Claude step)</label>
         <label class="check"><input id="useRouter" type="checkbox"> Use the fast router (works with just the Vercel key)</label>
         <label class="check"><input id="earlyStart" type="checkbox"> Start before I finish talking (the rest of the sentence is added to the task)</label>
+        <label class="check"><input id="usePointer" type="checkbox"> Use my mouse pointer for questions ("what does this mean?" explains what's under it)</label>
       </section>
 
       <section class="group">

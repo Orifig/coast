@@ -6,6 +6,16 @@
 
 ObjC.import("Cocoa");
 ObjC.import("CoreGraphics");
+ObjC.import("ApplicationServices"); // AXIsProcessTrusted (Accessibility permission)
+// Checked against BUA Dive's macOS code (MIT, https://github.com/AliSharjeell/BUADive, crates/buadive-cursor/src/*/macos.rs):
+// global points with the origin at the top-left of the PRIMARY display, arrow keys keep their own flags,
+// a private event source, scroll one wheel tick at a time (positive horizontal = left), permission checks.
+
+// Constants as plain values: older macOS bridge files miss some of the newer names (an undefined constant
+// would break screenshots or typing silently).
+const PASTEBOARD_STRING = "public.utf8-plain-text"; // NSPasteboardTypeString
+const JPEG = 3, PNG = 4;                            // NSBitmapImageFileTypeJPEG / PNG
+const COMPOSITE_COPY = 1, INTERPOLATION_HIGH = 3;   // NSCompositingOperationCopy, NSImageInterpolationHigh
 
 const sys = Application.currentApplication();
 sys.includeStandardAdditions = true;
@@ -19,7 +29,10 @@ function out(obj) {
 
 // ---------- screen ----------
 function screenSize() {
-  const f = $.NSScreen.mainScreen.frame;
+  // The PRIMARY display (menu bar), index 0. mainScreen is the screen with the active window, which on
+  // two monitors can be the other one: then every click and screenshot would be off.
+  const screens = $.NSScreen.screens;
+  const f = (screens && screens.count ? screens.objectAtIndex(0) : $.NSScreen.mainScreen).frame;
   return { w: Math.round(f.size.width), h: Math.round(f.size.height) };
 }
 
@@ -29,15 +42,18 @@ function capture(x, y, w, h, outW, outH, type, q) {
   sys.doShellScript(`/usr/sbin/screencapture -x -t ${type === "jpg" ? "jpg" : "png"} -R${Math.round(x)},${Math.round(y)},${Math.round(w)},${Math.round(h)} '${file}'`);
   const img = $.NSImage.alloc.initWithContentsOfFile(file);
   const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
-    null, outW, outH, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+    null, outW, outH, 8, 4, true, false, $("NSDeviceRGBColorSpace"), 0, 0);
   const ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
   $.NSGraphicsContext.saveGraphicsState;
   $.NSGraphicsContext.currentContext = ctx;
-  ctx.imageInterpolation = $.NSImageInterpolationHigh;
-  img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, outW, outH), $.NSZeroRect, $.NSCompositingOperationCopy, 1);
+  ctx.imageInterpolation = INTERPOLATION_HIGH;
+  // The file is Retina-sized (2x pixels per point); drawing it into outW x outH scales it to the size asked for,
+  // so screenshot pixels map back to points with the same scale Windows uses.
+  img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, outW, outH), $.NSZeroRect, COMPOSITE_COPY, 1);
   $.NSGraphicsContext.restoreGraphicsState;
-  const props = type === "jpg" ? $.NSDictionary.dictionaryWithObjectForKey($(q / 100), $.NSImageCompressionFactor) : $.NSDictionary.dictionary;
-  const data = rep.representationUsingTypeProperties(type === "jpg" ? $.NSBitmapImageFileTypeJPEG : $.NSBitmapImageFileTypePNG, props);
+  const props = type === "jpg" ? $.NSDictionary.dictionaryWithObjectForKey($(q / 100), $("NSImageCompressionFactor")) : $.NSDictionary.dictionary;
+  const data = rep.representationUsingTypeProperties(type === "jpg" ? JPEG : PNG, props);
+  if (!data || data.isNil()) throw new Error("Couldn't read the screenshot (is Screen Recording allowed for Coast Agent?)");
   return data.base64EncodedStringWithOptions(0).js;
 }
 
@@ -47,8 +63,18 @@ function cursor() {
   const p = $.CGEventGetLocation($.CGEventCreate(null));
   return { x: Math.round(p.x), y: Math.round(p.y) };
 }
+function point(x, y) {
+  try { if (typeof $.CGPointMake === "function") return $.CGPointMake(x, y); } catch (e) { }
+  return { x: x, y: y }; // JXA turns a plain {x, y} into a CGPoint
+}
+// A private source: keys the user is holding down (e.g. Shift) don't leak into our events.
+let SOURCE = null;
+function source() {
+  if (SOURCE === null) { try { SOURCE = $.CGEventSourceCreate(-1 /* kCGEventSourceStatePrivate */) || false; } catch (e) { SOURCE = false; } }
+  return SOURCE || null;
+}
 function mouse(type, x, y, button, clicks) {
-  const ev = $.CGEventCreateMouseEvent(null, type, $.CGPointMake(x, y), button);
+  const ev = $.CGEventCreateMouseEvent(source(), type, point(x, y), button);
   if (clicks) $.CGEventSetIntegerValueField(ev, 1 /* kCGMouseEventClickState */, clicks);
   $.CGEventPost(0 /* kCGHIDEventTap */, ev);
 }
@@ -61,12 +87,20 @@ function button(name, down) {
 }
 function click(name, count) {
   const b = BTN[name] || BTN.left, c = cursor();
-  for (let i = 1; i <= Math.max(1, count); i++) { mouse(b[0], c.x, c.y, b[2], i); mouse(b[1], c.x, c.y, b[2], i); }
+  for (let i = 1; i <= Math.max(1, count); i++) { mouse(b[0], c.x, c.y, b[2], i); delay(0.008); mouse(b[1], c.x, c.y, b[2], i); }
 }
+/** clicks: Windows wheel ticks (+ = up / right). One tick = 3 lines, sent one at a time (one big jump is often ignored). */
 function scroll(clicks, horizontal) {
-  const n = Math.round(clicks) * 3;
-  const ev = $.CGEventCreateScrollWheelEvent2(null, 1 /* line */, 2, horizontal ? 0 : n, horizontal ? n : 0, 0);
-  $.CGEventPost(0, ev);
+  const n = Math.max(1, Math.min(50, Math.abs(Math.round(clicks))));
+  const dir = clicks > 0 ? 1 : -1;
+  const c = cursor();
+  for (let i = 0; i < n; i++) {
+    // macOS: positive vertical = up (like Windows), but positive horizontal = LEFT (Windows: right).
+    const ev = $.CGEventCreateScrollWheelEvent2(source(), 1 /* line */, 2, horizontal ? 0 : 3 * dir, horizontal ? -3 * dir : 0, 0);
+    try { $.CGEventSetLocation(ev, point(c.x, c.y)); } catch (e) { }
+    $.CGEventPost(0, ev);
+    if (i + 1 < n) delay(0.008);
+  }
 }
 
 // ---------- keyboard: the app sends Windows virtual-key codes; translate to Mac key codes ----------
@@ -79,7 +113,7 @@ const VK2MAC = {
   0x08: 0x33, 0x1B: 0x35, 0x2E: 0x75, 0x24: 0x73, 0x23: 0x77, 0x21: 0x74, 0x22: 0x79,
   0x25: 0x7B, 0x27: 0x7C, 0x28: 0x7D, 0x26: 0x7E,
   0x70: 0x7A, 0x71: 0x78, 0x72: 0x63, 0x73: 0x76, 0x74: 0x60, 0x75: 0x61, 0x76: 0x62, 0x77: 0x64, 0x78: 0x65, 0x79: 0x6D, 0x7A: 0x67, 0x7B: 0x6F,
-  0x14: 0x39,
+  0x14: 0x39, 0x2D: 0x72, // caps lock, insert (= help)
 };
 // modifier VK -> [mac key code, event flag]
 const MODS = {
@@ -91,8 +125,11 @@ const MODS = {
 const MEDIA = { 0xB3: "playpause", 0xB0: "next", 0xB1: "previous", 0xB2: "pause", 0xAD: "mute", 0xAE: "voldown", 0xAF: "volup" };
 
 function keyEvent(code, down, flags) {
-  const ev = $.CGEventCreateKeyboardEvent(null, code, down);
-  $.CGEventSetFlags(ev, flags);
+  const ev = $.CGEventCreateKeyboardEvent(source(), code, down);
+  // Keep the key's own flags (arrow/Home/End keys carry "numeric pad" + "fn"; without them cmd+Up etc. can misbehave).
+  let own = 0;
+  try { own = Number($.CGEventGetFlags(ev)) || 0; } catch (e) { }
+  $.CGEventSetFlags(ev, own | flags);
   $.CGEventPost(0, ev);
 }
 function flagsOf(vks) { return vks.reduce((f, v) => f | (MODS[v] ? MODS[v][1] : 0), 0); }
@@ -131,13 +168,13 @@ function combo(vks, repeat) {
 /** Typing: put the text on the clipboard and paste (fast, any language/emoji), then restore the clipboard. */
 function typeText(text) {
   const pb = $.NSPasteboard.generalPasteboard;
-  const before = pb.stringForType($.NSPasteboardTypeString);
+  const before = pb.stringForType(PASTEBOARD_STRING);
   pb.clearContents;
-  pb.setStringForType($(text), $.NSPasteboardTypeString);
+  if (!pb.setStringForType($(text), PASTEBOARD_STRING)) throw new Error("Couldn't put the text on the clipboard to type it.");
   combo([0x5B, 0x56], 1); // cmd+V
-  delay(0.25);
+  delay(0.3 + Math.min(0.5, text.length / 4000)); // let the app read the clipboard before it is restored
   pb.clearContents;
-  if (before && !before.isNil()) pb.setStringForType(before, $.NSPasteboardTypeString);
+  if (before && !before.isNil()) pb.setStringForType(before, PASTEBOARD_STRING);
 }
 
 // ---------- media & volume ----------
@@ -206,24 +243,119 @@ function activeWindow() {
   const a = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   return { Name: a && !a.isNil() ? a.localizedName.js : "", Title: frontTitle() };
 }
+/** Every window of every regular app, with its title (System Events; Accessibility needed for titles). */
 function windowsList() {
-  const front = activeWindow();
-  return runningApps().map((a) => ({ Name: a.localizedName.js, Title: a.localizedName.js === front.Name ? front.Title : "", Id: a.processIdentifier }));
+  const se = Application("System Events"), out = [];
+  for (const a of runningApps()) {
+    const name = a.localizedName.js;
+    if (SELF_NAMES.includes(name)) continue;
+    let titles = [];
+    try { titles = se.processes.byName(name).windows.name(); } catch (e) { }
+    if (!titles.length) out.push({ Name: name, Title: "", Id: a.processIdentifier });
+    for (const t of titles) if (t) out.push({ Name: name, Title: String(t), Id: a.processIdentifier });
+  }
+  return out;
 }
+const SELF_NAMES = ["Coast Agent", "Claude Agent", "Electron"];
+const SELF = ["Coast Agent", "Claude Agent", "Electron"];
+/** "Close it": cmd+W on the front window, but never on Coast itself or the bare desktop (Finder with no windows). */
+function safeClose() {
+  const a = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  const name = a && !a.isNil() ? a.localizedName.js : "";
+  if (SELF.includes(name)) return "self";
+  if (name === "Finder") {
+    let n = 0;
+    try { n = Application("System Events").processes.byName("Finder").windows.length; } catch (e) { }
+    if (!n) return "desktop";
+  }
+  combo([0x5B, 0x57], 1); // cmd+W
+  return "closed";
+}
+/** Close one site's tab: find a browser window whose title has it, bring it to the front, cmd+W. Returns the title or "". */
+function closeTab(title) {
+  const t = String(title || "").toLowerCase();
+  if (!t) return "";
+  const se = Application("System Events");
+  for (const a of runningApps()) {
+    const ln = a.localizedName.js;
+    if (SELF.includes(ln)) continue;
+    let wins = [];
+    try { wins = se.processes.byName(ln).windows(); } catch (e) { continue; }
+    for (const w of wins) {
+      let wn = "";
+      try { wn = w.name() || ""; } catch (e) { }
+      if (!wn.toLowerCase().includes(t)) continue;
+      a.activateWithOptions(1 << 1); // NSApplicationActivateIgnoringOtherApps
+      try { w.actions.byName("AXRaise").perform(); } catch (e) { }
+      delay(0.3);
+      const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+      if (!front || front.isNil() || front.localizedName.js !== ln) return "";
+      combo([0x5B, 0x57], 1); // cmd+W
+      return wn;
+    }
+  }
+  return "";
+}
+// ---------- browser tabs (AppleScript): "switch to the Google tab" picks an existing tab ----------
+const CHROMIUM = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Vivaldi", "Chromium", "Opera"];
+function running(name) { try { return Application(name).running(); } catch (e) { return false; } }
+/** All tabs of the open browsers: [{ browser, w, t, title, url, active }] (w, t start at 1, front window first). */
+function listTabs() {
+  const out = [];
+  for (const b of CHROMIUM.concat(["Safari"])) {
+    if (!running(b)) continue;
+    try {
+      const app = Application(b);
+      const safari = b === "Safari";
+      // One Apple Event per property for all windows at once (fast even with many tabs).
+      const titles = safari ? app.windows.tabs.name() : app.windows.tabs.title();
+      const urls = app.windows.tabs.url();
+      let active = [];
+      try { active = safari ? app.windows.currentTab.index() : app.windows.activeTabIndex(); } catch (e) { }
+      for (let w = 0; w < titles.length; w++) {
+        const ts = titles[w] || [];
+        for (let t = 0; t < ts.length; t++) out.push({ browser: b, w: w + 1, t: t + 1, title: String(ts[t] || ""), url: String((urls[w] || [])[t] || ""), active: active[w] === t + 1 });
+      }
+    } catch (e) { } // no Automation permission for this browser, or it has no windows
+  }
+  return out;
+}
+/** Bring one tab to the front: select it, raise its window, activate the browser. */
+function selectTab(browser, w, t) {
+  if (CHROMIUM.concat(["Safari"]).indexOf(browser) < 0) throw new Error("Unknown browser");
+  const app = Application(browser);
+  const win = app.windows[w - 1];
+  if (browser === "Safari") win.currentTab = win.tabs[t - 1];
+  else if (browser === "Arc") win.tabs[t - 1].select();
+  else win.activeTabIndex = t;
+  try { win.index = 1; } catch (e) { }
+  app.activate();
+  return true;
+}
+
+/** Accessibility (mouse, keyboard, buttons) and Screen Recording (screenshots) for Coast Agent. */
+function permissions() {
+  let ax = null, screen = null;
+  try { ax = !!$.AXIsProcessTrusted(); } catch (e) { }
+  try { screen = !!$.CGPreflightScreenCaptureAccess(); } catch (e) { }
+  return { accessibility: ax, screen: screen };
+}
+
 function closeApp(name) {
   const n = String(name).toLowerCase();
   let count = 0;
   for (const a of runningApps()) {
     const ln = a.localizedName.js;
-    if (ln === "Claude Agent" || ln === "Electron") continue;
+    if (SELF.includes(ln)) continue; // never quit Coast itself
     if (ln.toLowerCase().includes(n)) { a.terminate; count++; }
   }
   return count;
 }
 
-/** Named buttons/links in the front window (Accessibility), centres in screen points. Time-limited. */
-function uiFind(query, max) {
-  const q = String(query || "").toLowerCase(), found = [], t0 = Date.now();
+/** Named buttons/links (and, with withText, static text / progress) in the front window (Accessibility),
+ * centres in screen points. "Save|Retry" = any of these words. Time-limited. */
+function uiFind(query, max, withText) {
+  const qs = String(query || "").toLowerCase().split("|").map((x) => x.trim()).filter(Boolean), found = [], t0 = Date.now();
   let queue;
   try { queue = [Application("System Events").processes.whose({ frontmost: true })[0].windows[0]]; } catch (e) { return []; }
   while (queue.length && found.length < max && Date.now() - t0 < 2500) {
@@ -232,8 +364,9 @@ function uiFind(query, max) {
     try { kids = el.uiElements(); } catch (e) { }
     for (const k of kids) {
       try {
-        const name = k.name() || k.description() || "";
-        if (name && (!q || name.toLowerCase().includes(q))) {
+        let name = k.name() || k.description() || "";
+        if (!name && withText) { try { const v = k.value(); if (typeof v === "string") name = v; } catch (e) { } }
+        if (name && (!qs.length || qs.some((q) => name.toLowerCase().includes(q)))) {
           const pos = k.position(), size = k.size();
           if (size[0] > 1 && size[1] > 1) found.push({ name: String(name).slice(0, 80), type: String(k.role()).replace(/^AX/, ""), x: Math.round(pos[0] + size[0] / 2), y: Math.round(pos[1] + size[1] / 2) });
         }
@@ -243,6 +376,34 @@ function uiFind(query, max) {
     }
   }
   return found;
+}
+
+/** The smallest named element of the front window under a point (screen points): for "what does this mean?". */
+function uiAt(x, y) {
+  const t0 = Date.now();
+  let queue, best = null;
+  try { queue = [Application("System Events").processes.whose({ frontmost: true })[0].windows[0]]; } catch (e) { return { name: "" }; }
+  const app = activeWindow().Name;
+  while (queue.length && Date.now() - t0 < 1500) {
+    const el = queue.shift();
+    let kids = [];
+    try { kids = el.uiElements(); } catch (e) { }
+    for (const k of kids) {
+      try {
+        const pos = k.position(), size = k.size();
+        if (!(x >= pos[0] && y >= pos[1] && x < pos[0] + size[0] && y < pos[1] + size[1])) continue; // only look inside what's under the point
+        queue.push(k);
+        const area = size[0] * size[1];
+        const get = (f) => { try { const v = f(); return typeof v === "string" ? v : ""; } catch (e) { return ""; } };
+        const name = get(() => k.name()) || get(() => k.description()) || get(() => k.title());
+        if (!best || area <= best.area) best = { area, name, type: String(k.role()).replace(/^AX/, ""), help: get(() => k.help()), value: get(() => k.value()).slice(0, 160), parent: best ? best.name : "", app, x: Math.round(pos[0]), y: Math.round(pos[1]), w: Math.round(size[0]), h: Math.round(size[1]) };
+      } catch (e) { }
+    }
+  }
+  if (!best) return { name: "" };
+  delete best.area;
+  best.name = String(best.name).slice(0, 200); best.help = String(best.help).slice(0, 300);
+  return best;
 }
 
 // ---------- main loop ----------
@@ -269,7 +430,8 @@ function handle(line) {
       case "launchexe": openPath(String(r.path)); break;
       case "openurl": openUrl(String(r.url)); break;
       case "defaultbrowser": data = defaultBrowser(); break;
-      case "uifind": data = uiFind(r.query, r.max || 40); break;
+      case "uifind": data = uiFind(r.query, r.max || 40, !!r.text); break;
+      case "uiat": data = uiAt(Number(r.x), Number(r.y)); break;
       case "windows": data = windowsList(); break;
       case "activewindow": data = activeWindow(); break;
       case "window": { // minimize = cmd+M (to the Dock), maximize = green-button zoom
@@ -279,6 +441,11 @@ function handle(line) {
         data = true; break;
       }
       case "closeapp": data = closeApp(r.name); break;
+      case "safeclose": data = safeClose(); break;
+      case "closetab": data = closeTab(r.title); break;
+      case "tabs": data = listTabs(); break;
+      case "selecttab": data = selectTab(String(r.browser), Number(r.w), Number(r.t)); break;
+      case "perms": data = permissions(); break;
       case "type": data = typeText($.NSString.alloc.initWithDataEncoding($.NSData.alloc.initWithBase64EncodedStringOptions(r.b64, 0), $.NSUTF8StringEncoding).js) || "OK"; break;
       case "appmedia": data = appMedia(r.name, r.action); break;
       case "duck": {

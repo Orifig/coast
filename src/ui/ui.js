@@ -295,6 +295,7 @@ async function openSettings() {
   $("haikuCheck").checked = s.haikuCheck;
   $("showHeard").checked = s.showHeard;
   $("earlyStart").checked = s.earlyStart !== false;
+  $("usePointer").checked = s.usePointer !== false;
   $("liveWords").checked = s.liveWords === true;
   $("duckMusic").checked = s.duckMusic !== false;
   $("allowTyping").checked = !!s.allowTyping;
@@ -306,6 +307,9 @@ async function openSettings() {
   $("useRouter").checked = s.useRouter !== false;
   $("geminiClicks").checked = s.geminiClicks !== false;
   $("geminiFirst").checked = s.geminiFirst !== false;
+  $("engine").value = s.engine || "pay";
+  st.cliModel = { ...(s.cliModel || {}) };
+  showEngine();
   $("personalVoice").checked = s.personalVoice === true;
   try {
     const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications");
@@ -338,10 +342,10 @@ $("closeSettings").addEventListener("click", closeSettings);
 $("saveSettings").addEventListener("click", async () => {
   const saved = await window.agent.saveSettings({
     vercelKey: $("key").value, model: $("model").value, effort: $("effort").value,
-    speak: $("speak").checked, liveView: $("liveView").checked, haikuCheck: $("haikuCheck").checked, showHeard: $("showHeard").checked, earlyStart: $("earlyStart").checked, liveWords: $("liveWords").checked, duckMusic: $("duckMusic").checked, allowTyping: $("allowTyping").checked,
+    speak: $("speak").checked, liveView: $("liveView").checked, haikuCheck: $("haikuCheck").checked, showHeard: $("showHeard").checked, earlyStart: $("earlyStart").checked, usePointer: $("usePointer").checked, liveWords: $("liveWords").checked, duckMusic: $("duckMusic").checked, allowTyping: $("allowTyping").checked,
     sensitivity: Number($("sens").value), micDevice: $("micDevice").value,
     newPin: $("newPin").value ? $("newPin").value : "__keep__",
-    stt: $("stt").value, sqwishKey: $("sqwishKey").value, useRouter: $("useRouter").checked, geminiClicks: $("geminiClicks").checked, geminiFirst: $("geminiFirst").checked, personalVoice: $("personalVoice").checked,
+    stt: $("stt").value, sqwishKey: $("sqwishKey").value, useRouter: $("useRouter").checked, geminiClicks: $("geminiClicks").checked, geminiFirst: $("geminiFirst").checked, engine: $("engine").value, cliModel: engineModels(), personalVoice: $("personalVoice").checked,
   });
   if (saved?.error) { $("keyState").textContent = saved.error; flash(saved.error, 7000); return; }
   const deviceChanged = $("micDevice").value !== (st.micDevice || "");
@@ -354,6 +358,34 @@ $("saveSettings").addEventListener("click", async () => {
   st.allowTyping = $("allowTyping").checked;
   closeSettings();
   flash("Settings saved", 2500);
+});
+// ---------- Settings > Engine: my subscription (Claude Code / Codex) ----------
+const ENGINE_DEFAULT_MODEL = { claude: "sonnet", codex: "" };
+function engineModels() {
+  const k = $("engine").value;
+  const m = { ...(st.cliModel || {}) };
+  if (k in ENGINE_DEFAULT_MODEL) m[k] = $("cliModel").value.trim();
+  return m;
+}
+let engineCheckSeq = 0;
+async function showEngine() {
+  const k = $("engine").value;
+  $("engineBox").classList.toggle("hidden", k === "pay");
+  if (k === "pay") return;
+  $("cliModel").value = (st.cliModel || {})[k] ?? ENGINE_DEFAULT_MODEL[k];
+  const seq = ++engineCheckSeq;
+  $("engineStatus").textContent = "Checking…";
+  $("engineLogin").classList.add("hidden");
+  const r = await window.agent.cliStatus(k).catch((e) => ({ message: e.message }));
+  if (seq !== engineCheckSeq || !r) return;
+  $("engineStatus").textContent = r.message || "";
+  $("engineLogin").classList.toggle("hidden", !r.installed || (r.loggedIn && !r.apiKey));
+}
+$("engine").addEventListener("change", () => { st.cliModel = engineModels(); showEngine(); });
+$("engineCheck").addEventListener("click", () => showEngine());
+$("engineLogin").addEventListener("click", async () => {
+  const r = await window.agent.cliLogin($("engine").value);
+  $("engineStatus").textContent = r?.error || "A login window opened. Finish there, then press \"Check again\".";
 });
 $("prompterBtn").addEventListener("click", () => window.agent.openPrompter());
 $("tourBtn").addEventListener("click", () => window.agent.openOnboarding());

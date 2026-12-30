@@ -17,6 +17,8 @@ import { comboToVks, modifiersToVks } from "./keys.js";
 const MAC = process.platform === "darwin";
 /** The shortcut key: Cmd on a Mac, Ctrl on Windows ("ctrl+l" -> "cmd+l"). */
 export const MOD = MAC ? "cmd" : "ctrl";
+/** What the helper is called in the log and in errors ("Windows control helper stopped" on a Mac confused everyone). */
+export const HELPER = MAC ? "Mac control helper" : "Windows control helper";
 const MAX_W = 1120;
 const MAX_H = 700;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,7 +53,7 @@ export class WinHost {
       proc.stderr.on("data", (d) => { stderr += d.toString(); });
       proc.on("error", (e) => reject(e));
       proc.on("exit", (code) => {
-        const err = new Error(`Windows control helper stopped (code ${code}). ${stderr.slice(-400)}`);
+        const err = new Error(`${HELPER} stopped (code ${code}). ${stderr.slice(-400)}`);
         this.onLog?.(err.message);
         if (this.proc === proc || this.proc === null) {
           for (const p of this.pending.values()) p.reject(err);
@@ -88,8 +90,8 @@ export class WinHost {
         this.pending.delete(id);
         // A stuck helper would block every later action: restart it.
         this.restart(`it didn't answer (${cmd})`);
-        reject(new Error(`The Windows helper didn't answer (${cmd}); restarted it.`));
-      }, cmd === "type" || cmd === "combo" ? 60000 : cmd === "uifind" ? 6000 : 20000);
+        reject(new Error(`The ${HELPER} didn't answer (${cmd}); restarted it.`));
+      }, cmd === "type" || cmd === "combo" ? 60000 : cmd === "uifind" || cmd === "tabs" ? 6000 : 20000);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -99,7 +101,7 @@ export class WinHost {
   }
 
   restart(why) {
-    this.onLog?.(`Windows helper restarted: ${why}`);
+    this.onLog?.(`${HELPER} restarted: ${why}`);
     const proc = this.proc;
     this.ready = null;
     this.proc = null;
@@ -206,15 +208,53 @@ export class Computer {
     return Array.isArray(data) ? data : data ? [data] : [];
   }
 
-  /** Named controls in the active window, positions in screenshot pixels. */
-  async findUi(query = "", max = 40) {
+  /** Named controls in the active window, positions in screenshot pixels. query "Save|Retry" = any of them; text: also plain text/progress. */
+  async findUi(query = "", max = 40, { text = false } = {}) {
     if (!this.screen) await this.init();
-    const data = await this.uiHost.send("uifind", { query, max });
+    const data = await this.uiHost.send("uifind", text ? { query, max, text: true } : { query, max });
     const list = Array.isArray(data) ? data : data ? [data] : [];
     return list.map((e) => {
       const [x, y] = this.toShot([e.x, e.y]);
       return { name: e.name, type: e.type, x, y };
     }).filter((e) => e.x >= 0 && e.y >= 0 && e.x < this.fit.outW && e.y < this.fit.outH);
+  }
+
+  /** Where the real mouse pointer is, in real screen pixels (Mac: points). */
+  async cursorReal() {
+    const [x, y] = String(await this.host.send("cursor")).split(",").map(Number);
+    return { x, y };
+  }
+
+  /** The control under a real screen point: { name, type, help, value, parent, app, x, y, w, h } (real pixels). */
+  async uiAt(x, y) {
+    if (!this.screen) await this.init();
+    return (await this.uiHost.send("uiat", { x: Math.round(x), y: Math.round(y) })) ?? { name: "" };
+  }
+
+  /** A PNG of the area around a real screen point (w x h real pixels, kept inside the screen), not scaled. */
+  async cropAround(x, y, w = 520, h = 340) {
+    if (!this.screen) await this.init();
+    w = Math.min(w, this.screen.width); h = Math.min(h, this.screen.height);
+    const left = Math.max(0, Math.min(this.screen.width - w, Math.round(x - w / 2)));
+    const top = Math.max(0, Math.min(this.screen.height - h, Math.round(y - h / 2)));
+    const data = await this.host.send("screenshot", { x: left, y: top, w, h, outW: w, outH: h });
+    return { data, left, top, w, h, px: Math.round(x - left), py: Math.round(y - top) };
+  }
+
+  /**
+   * Wait for the screen to change and then settle (for waits in apps that don't list their text).
+   * "changed" | "unchanged" | "settled" (no live view: just waited for a still screen).
+   */
+  async screenChange(timeoutMs = 8000, signal) {
+    if (!this.live?.running) { await this.settle(Math.max(600, Math.min(timeoutMs, 3000))); return "settled"; }
+    const start = this.live.frames.at(-1)?.data;
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      if (signal?.aborted) return "unchanged";
+      const f = await this.live.nextAfter(Date.now(), Math.min(500, Math.max(50, timeoutMs - (Date.now() - t0))));
+      if (f && f.data !== start) { await this.settleLive(1500); return "changed"; }
+    }
+    return "unchanged";
   }
 
   async listWindows() {
