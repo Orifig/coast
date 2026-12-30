@@ -286,6 +286,13 @@ export class Computer {
     return launchDetached("rundll32.exe", ["url.dll,FileProtocolHandler", url]); // Windows' own "open this link" handler
   }
 
+  /** An app link like spotify:search:miguel (opens the desktop app, not the browser). Only known app schemes. */
+  openAppLink(uri) {
+    if (!/^spotify:[A-Za-z0-9:%._~+-]+$/.test(uri)) throw new Error("Only Spotify app links can be opened.");
+    if (MAC) return launchDetached("/usr/bin/open", [uri]);
+    return launchDetached("rundll32.exe", ["url.dll,FileProtocolHandler", uri]);
+  }
+
   /** A current look at the screen: from the live view when running (instant), else a fresh capture. */
   async look({ fresh = true } = {}) {
     if (this.live?.running) {

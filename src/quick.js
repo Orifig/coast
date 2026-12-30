@@ -256,7 +256,7 @@ const SPLIT_RE = new RegExp(`\\s*(?:,\\s*(?:and\\s+)?(?:then\\s+)?|\\s+(?:and\\s
 /** "open my browser, go to chatgpt and ask it to write an essay" -> 3 steps */
 export function splitSteps(text) {
   const parts = String(text).split(SPLIT_RE).map((p) => p.trim().replace(/^(?:(?:and|then|also)\s+)+/i, "").replace(/[.,]+$/, ""))
-    .filter((p) => p && !/^(?:(?:no|nope|uh+|um+|ok|okay|alright|amazing|great|perfect|cool|nice|yeah|yes|so|now|and|then|also|actually|wait|oh)[\s,.!]*)+$/i.test(p));
+    .filter((p) => p && !/^(?:(?:hey|hi|coast|claude|no|nope|uh+|um+|ok|okay|alright|amazing|great|perfect|cool|nice|yeah|yes|so|now|and|then|also|actually|wait|oh)[\s,.!]*)+$/i.test(p));
   return parts.length ? parts : [String(text).trim()];
 }
 

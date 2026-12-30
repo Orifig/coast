@@ -1114,6 +1114,13 @@ async function openWeb(text) {
   const t0 = performance.now();
   const url = await webAddress(c, text);
   if (!url) return null;
+  // Spotify search with the Spotify app installed: search in the app (a web search opened open.spotify.com in the browser).
+  const sp = /^(?:https?:\/\/)?open\.spotify\.com\/search\/([^/?#]+)/i.exec(url);
+  if (sp && resolveTarget("spotify", apps)?.kind === "app") {
+    await computer.openAppLink(`spotify:search:${encodeURIComponent(decodeURIComponent(sp[1]))}`);
+    lastOpened = "Spotify";
+    return `Searched Spotify for "${decodeURIComponent(sp[1])}" (${((performance.now() - t0) / 1000).toFixed(1)} s)`;
+  }
   const t = resolveTarget(url, apps);
   if (t?.kind !== "url") return null;
   const r = await launchTarget(t);
@@ -1416,6 +1423,14 @@ async function onHeard(text, ms) {
     const addressed = stripWakeWord(text) !== null || (inConversation && looksLikeCommand(text));
     // "Finally, a five star hotel in Switzerland" (misheard "find me"): something to find/book is never dropped here; Gemini decides.
     const wantsSomething = text.split(/\s+/).length >= 4 && /\b(?:hotels?|resort|restaurant|flights?|tickets?|book|booking|reserve|suite|rooms?)\b/i.test(text) && !/\b(?:was|were|looked|loved|hated|stayed)\b/i.test(text);
+    // Talk in the room that the router half-thinks is a quick action ("We're naming 20 NBA players…" -> instant 79% closed a tab):
+    // a quick action without "Hey Coast" must sound like a command, or the router must be very sure.
+    if ((rt.route === "instant" || rt.route === "click") && !addressed && rt.p < 0.9 && !startsLikeCommand(text) && !parseLocalCommand(text) && !parseOpenCommand(text) && !parseCloseCommand(text) && !scrollIntent(text)) {
+      rememberAside(text);
+      send({ type: "heard", text, accepted: false, via: "router: not sure it's for me", ms });
+      logTiming(`heard "${text}" | router ${rt.route} only ${Math.round(rt.p * 100)}%, doesn't sound like a command -> ignore`);
+      return;
+    }
     if (rt.route === "not_for_me" && !addressed && !wantsSomething && rt.p >= (inConversation ? 0.7 : 0.6)) {
       rememberAside(text);
       send({ type: "heard", text, accepted: false, via: "router: not for me", ms });
@@ -1472,7 +1487,7 @@ async function onHeard(text, ms) {
       } else logTiming("  quick action: not sure, Claude does it");
     }
     // "big": Haiku first too (cost: Sonnet is ~10-20x a Haiku step); it switches to Sonnet only if stuck, and writing jobs start on Sonnet anyway.
-    d = { accept: true, text: cleanHeard(text), via: `router: ${rt.route}`, cost: 0 };
+    d = { accept: true, text: cleanHeard(stripWakeWord(text) ?? text), via: `router: ${rt.route}`, cost: 0 }; // "Hey Coast, open Spotify" -> "open Spotify" (else it counts as 2 steps and skips the instant path)
   } else {
     d = await decide(text, { inConversation, localGate: voice?.gate, client: null, recent, useHaiku: false });
     if (!d.accept && d.via === "local" && (looksLikeCommand(d.text) || inConversation)) {
